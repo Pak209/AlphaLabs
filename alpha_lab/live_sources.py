@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
+import threading
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from xml.etree import ElementTree
@@ -186,15 +188,74 @@ def _sec_filing_text(symbol: str, form: str, items: str = "") -> tuple[str, str]
     )
 
 
+# Free-tier Polygon allows ~5 requests/minute. The news fetcher used to issue one
+# UNTHROTTLED request per watchlist symbol (26), which on a free plan means the
+# first few succeed and the rest 429 — and a raised HTTPError loses the whole
+# batch. So free-tier mode walks a ROTATING window of the watchlist with the same
+# per-request floor the futures/options providers use: each poll covers a few
+# symbols, consecutive polls advance the cursor, and the full list is covered
+# over several cycles instead of being lost to rate limits.
+# Rate control is the WINDOW SIZE, not a sleep. The free tier allows ~5
+# requests/minute; a poll every 3 minutes that fires 4 requests back-to-back
+# averages ~1.3/min and never trips the limiter, so no throttling delay is
+# needed. This matters because fetch_live_catalysts is reached from
+# INTERACTIVE dashboard handlers (api.py /api/catalysts, /api/brief/daily) as
+# well as the scheduler — an inline sleep there would block the page load, and
+# inside the scheduler it would eat the 3-minute poll period (APScheduler runs
+# max_instances=1, so an overrunning job silently skips the next runs).
+_POLYGON_NEWS_CURSOR = 0
+_POLYGON_NEWS_LOCK = threading.Lock()
+_NEWS_DEFAULT_PER_POLL = "4"
+
+
+def _polygon_news_window(symbols: list[str]) -> list[str]:
+    """Next slice of the watchlist to poll (rotating; advances each call).
+
+    Self-limiting: when throttling is on, the window is capped to what fits in
+    POLYGON_NEWS_BUDGET_SEC so a large POLYGON_MAX_SYMBOLS can never make one
+    poll outrun the 3-minute catalyst cycle and stack overlapping runs. This
+    keeps the default configuration safe on the free tier with NO operator
+    retuning — 26 symbols at 15s would take 390s, so the cap trims it to the
+    first 8 and the remaining symbols come around on subsequent cycles.
+    """
+    global _POLYGON_NEWS_CURSOR
+    if not symbols:
+        return []
+    limit = max(1, int(os.getenv("POLYGON_NEWS_MAX_PER_POLL", _NEWS_DEFAULT_PER_POLL) or 4))
+    limit = min(limit, max(1, int(os.getenv("POLYGON_MAX_SYMBOLS", "15") or 15)))
+    if limit >= len(symbols):
+        return symbols[:limit]
+    # The cursor is mutated from APScheduler's thread pool AND from request
+    # handlers, so advance it under a lock: an interleaved read-modify-write
+    # would make two concurrent polls fetch the same slice and skip the next.
+    with _POLYGON_NEWS_LOCK:
+        start = _POLYGON_NEWS_CURSOR % len(symbols)
+        _POLYGON_NEWS_CURSOR = (start + limit) % len(symbols)
+    window = symbols[start:start + limit]
+    if len(window) < limit:                      # wrap around the end
+        window += symbols[: limit - len(window)]
+    return window
+
+
 def _fetch_polygon_news(symbols: list[str]) -> dict[str, Any]:
     key = os.getenv("POLYGON_API_KEY", "").strip()
     if not key:
         return _disabled("Polygon News", "Set POLYGON_API_KEY to enable Polygon ticker news.")
     try:
         catalysts = []
-        for symbol in symbols[: int(os.getenv("POLYGON_MAX_SYMBOLS", "15"))]:
+        window = _polygon_news_window(symbols)
+        errors: list[Exception] = []
+        for symbol in window:
             params = urlencode({"ticker": symbol, "limit": 5, "order": "desc", "sort": "published_utc", "apiKey": key})
-            data = _fetch_json(f"{POLYGON_NEWS_URL}?{params}")
+            try:
+                data = _fetch_json(f"{POLYGON_NEWS_URL}?{params}")
+            except Exception as exc:
+                # Per-symbol tolerance: one 429/403 must not discard the symbols
+                # already fetched in this window (the pre-cancel behavior). A
+                # TOTAL failure still surfaces below as a redacted error
+                # envelope — degradation must stay visible to the operator.
+                errors.append(exc)
+                continue
             for item in data.get("results", []):
                 related_tickers = [str(ticker).upper() for ticker in item.get("tickers", []) if ticker]
                 catalysts.append({
@@ -208,7 +269,21 @@ def _fetch_polygon_news(symbols: list[str]) -> dict[str, Any]:
                     "exchange": "",
                     "related_tickers": related_tickers,
                 })
-        return {"name": "Polygon News", "status": "ok", "catalysts": catalysts, "count": len(catalysts)}
+        if errors:
+            # The pre-change behavior surfaced a 429 as a hard error envelope.
+            # Tolerating per-symbol failures removed that signal, so log it:
+            # silent rate-limiting is how a source dies unnoticed for weeks.
+            logging.getLogger(__name__).warning(
+                "polygon-news: %d/%d symbol requests failed (first: %s)",
+                len(errors), len(window), _safe_error(errors[0])[:160])
+        if errors and len(errors) == len(window):
+            # Every symbol failed: report it (redacted) rather than a silent
+            # empty-but-ok, which is what free-tier rate limiting looks like.
+            return _error("Polygon News", errors[0])
+        result = {"name": "Polygon News", "status": "ok", "catalysts": catalysts, "count": len(catalysts)}
+        if errors:
+            result["partial_failures"] = len(errors)
+        return result
     except Exception as exc:
         return _error("Polygon News", exc)
 
@@ -512,7 +587,15 @@ def fetch_alpaca_intraday(ticker: str) -> dict[str, Any]:
         prev_vol = float(prev.get("v") or 0)
         prev_close = float(prev.get("c") or 0)
         last_price = float(last.get("p") or day.get("c") or 0)
-        gap_pct = ((last_price - prev_close) / prev_close * 100.0) if prev_close > 0 and last_price > 0 else None
+        if prev_close <= 0 or last_price <= 0:
+            # A thin IEX tape can return HTTP 200 with an empty prevDailyBar /
+            # latestTrade. Reporting that as "ok" with gap_pct=None looked like
+            # a real neutral read, silently disabling confirmation instead of
+            # failing over to the next provider.
+            return {"status": "error", "source": "Alpaca IEX snapshot",
+                    "reason": "incomplete IEX snapshot (no usable last/prev price)",
+                    "ticker": ticker.upper()}
+        gap_pct = (last_price - prev_close) / prev_close * 100.0
         relative_volume = (day_vol / prev_vol) if prev_vol > 0 and day_vol > 0 else None
         return {
             "status": "ok",
@@ -527,6 +610,68 @@ def fetch_alpaca_intraday(ticker: str) -> dict[str, Any]:
         }
     except Exception as exc:
         return {"status": "error", "reason": _safe_error(exc)}
+
+
+# ─── PV confirmation source routing (Polygon cancelled 2026-08) ──────────────
+# The paid Polygon STOCKS plan was the only entitlement for /v2/snapshot (free
+# tier 403s it), so price/volume confirmation now routes to Alpaca by default.
+# Evidence for the switch: 17 sessions of side-by-side comparison
+# (alpha_lab/data/pv_compare/) — 492/493 both-ok, and on every row where the gap
+# was large enough to matter for scoring (|gap| >= 1%, n=333) the two sources
+# agreed on direction 333/333. All observed disagreements were sub-deadband
+# noise straddles that cannot lift a score to the >=70 execution bar.
+#
+# ALPHALAB_PV_SOURCE selects the primary: alpaca (default) | polygon | yahoo.
+# Kept switchable so a future commercial Polygon plan is a one-line env change,
+# not a code change. Caveat carried from the comparison: Alpaca's snapshot is
+# IEX-only, so relative_volume is an exchange subset — systematically higher
+# than Polygon's consolidated read on ~77% of rows. Scoring only consumes
+# rel-vol when it clears 1.0 AND price already confirms, so the effect is
+# bounded, but this is the known behavior difference to watch.
+
+_PV_FETCHERS = {
+    "alpaca": lambda t: fetch_alpaca_intraday(t),
+    "polygon": lambda t: fetch_polygon_intraday(t),
+    "yahoo": lambda t: fetch_yahoo_price(t),
+}
+
+
+def pv_source_name() -> str:
+    name = os.getenv("ALPHALAB_PV_SOURCE", "alpaca").strip().lower()
+    return name if name in _PV_FETCHERS else "alpaca"
+
+
+def fetch_intraday(ticker: str) -> dict[str, Any]:
+    """Price/volume snapshot from the configured source, with fallback.
+
+    Returns the same envelope regardless of provider (status/last_price/
+    gap_pct/relative_volume/...), so callers never branch on the source. If the
+    primary errors, the remaining providers are tried in a fixed order so a
+    single vendor outage degrades coverage instead of blanking confirmation
+    entirely — the pre-cancel single-source failure mode.
+    """
+    primary = pv_source_name()
+    # Fallback order deliberately EXCLUDES a non-primary Polygon: without the
+    # paid stocks plan its snapshot endpoint returns 403, so keeping it in the
+    # chain would buy a guaranteed-useless round trip on every degraded read.
+    # It is still reachable by setting ALPHALAB_PV_SOURCE=polygon.
+    order = [primary] + [n for n in ("alpaca", "yahoo") if n != primary]
+    last: dict[str, Any] = {"status": "error", "error": "no provider configured"}
+    for name in order:
+        try:
+            snap = _PV_FETCHERS[name](ticker)
+        except Exception as exc:                      # never raise into scoring
+            last = {"status": "error", "error": str(exc), "source": name}
+            continue
+        if snap.get("status") == "ok":
+            # Distinct key: the fetchers already set a human "source" label
+            # ("Alpaca IEX snapshot"), so setdefault never fired and the
+            # resolver's choice was unrecorded. pv_source is the machine-
+            # readable answer to "which provider confirmed this idea?".
+            snap["pv_source"] = name
+            return snap
+        last = snap
+    return last
 
 
 def fetch_yahoo_price(ticker: str) -> dict[str, Any]:

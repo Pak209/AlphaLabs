@@ -90,6 +90,7 @@ def build_ops_router(lab) -> APIRouter:
                 flag("ALPHALAB_REQUIRE_OPTION_APPROVAL", "true", "human sign-off before ANY option order (independent of the above)"),
                 flag("ALPHALAB_OPTIONS_AUTOMATION", "off", "off|shadow|on — 'on' behaves as shadow until the arming PR"),
                 flag("ALPHALAB_EXIT_MANAGEMENT", "off", "off|shadow|on — stop/target exit engine (on also needs the arm switches)"),
+                flag("ALPHALAB_PV_SOURCE", "alpaca", "alpaca|polygon|yahoo — which feed confirms price/volume at the hard gate"),
                 flag("YAHOO_NEWS_ENABLED", "false", "keyless Yahoo RSS news source"),
                 flag("ALPHALAB_ALLOW_REAL_NOTIFICATION_TESTS", "false", "permits REAL test pushes via API (remove after testing)"),
                 flag("ALERT_DELIVERY_DRY_RUN", "unset", "forces notification dry-run regardless of preferences"),
@@ -125,8 +126,8 @@ def build_ops_router(lab) -> APIRouter:
             "data_sources": [
                 {"name": name, "configured": bool(os.getenv(env, "").strip())}
                 for name, env in (
-                    ("Polygon (PV confirmation + news)", "POLYGON_API_KEY"),
-                    ("Alpaca (broker + IEX data)", "ALPACA_API_KEY"),
+                    ("Polygon (news only — stocks plan cancelled 2026-08)", "POLYGON_API_KEY"),
+                    ("Alpaca (broker + IEX data + PV confirmation)", "ALPACA_API_KEY"),
                     ("SEC EDGAR", "SEC_USER_AGENT"),
                     ("Yahoo News (flag)", "YAHOO_NEWS_ENABLED"),
                     ("Benzinga", "BENZINGA_API_KEY"),

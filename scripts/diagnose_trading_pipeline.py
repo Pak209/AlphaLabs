@@ -153,9 +153,20 @@ def main() -> None:
     # only a live intraday source (Polygon) can supply. Without it every idea
     # stays unconfirmed/neutral and the >= 70 composite gate can never pass, so
     # surface presence (never values) of the load-bearing provider keys.
-    polygon_set = bool(os.getenv("POLYGON_API_KEY", "").strip())
+    from alpha_lab.live_sources import pv_source_name
+    pv_source = pv_source_name()
+    # PV confirmation routes through live_sources.fetch_intraday; Alpaca (the
+    # default since the Polygon stocks plan was cancelled) authenticates with
+    # the broker credentials, so those are what must be present.
+    if pv_source == "alpaca":
+        polygon_set = bool(os.getenv("ALPACA_API_KEY", "").strip()
+                           and os.getenv("ALPACA_SECRET_KEY", "").strip())
+    elif pv_source == "yahoo":
+        polygon_set = True          # keyless provider; nothing to configure
+    else:
+        polygon_set = bool(os.getenv("POLYGON_API_KEY", "").strip())
     status(
-        "Price/volume confirmation source (POLYGON_API_KEY)",
+        f"Price/volume confirmation source ({pv_source})",
         "PASS" if polygon_set else "WARN",
         "configured" if polygon_set else "missing: ideas cannot be confirmed, alpha gate blocks all paper orders",
     )

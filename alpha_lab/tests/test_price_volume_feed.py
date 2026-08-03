@@ -1,10 +1,15 @@
-"""Tests for the live Polygon intraday price/volume feed wired into the hard gate.
+"""Tests for the live intraday price/volume feed wired into the hard gate.
 
 Two layers are covered:
-  1. fetch_polygon_intraday — env gating + snapshot parsing (no real network).
+  1. the provider fetchers — env gating + snapshot parsing (no real network).
   2. AlphaLabService._price_volume_inputs — how a snapshot becomes confirmation
      inputs, including the bias deadband, volume-only-helps rule, crypto skip,
      and safe neutral fallback.
+
+Routing note (2026-08): the gate consumes live_sources.fetch_intraday, which
+resolves the configured provider (Alpaca by default after the Polygon stocks
+plan was cancelled). These tests patch that resolver, so they pin the GATE's
+behavior independent of which vendor is primary.
 """
 from __future__ import annotations
 
@@ -23,7 +28,7 @@ def svc(tmp_path):
 
 
 def _patch_snapshot(monkeypatch, payload):
-    monkeypatch.setattr(service_mod, "fetch_polygon_intraday", lambda ticker: payload)
+    monkeypatch.setattr(service_mod, "fetch_intraday", lambda ticker: payload)
 
 
 def test_fetch_disabled_without_key(monkeypatch):
@@ -66,7 +71,7 @@ def test_crypto_skips_equity_snapshot(svc, monkeypatch):
     # Should NOT call the equity feed for crypto; stays neutral.
     def _boom(ticker):
         raise AssertionError("equity snapshot must not be fetched for crypto")
-    monkeypatch.setattr(service_mod, "fetch_polygon_intraday", _boom)
+    monkeypatch.setattr(service_mod, "fetch_intraday", _boom)
     inp = svc._price_volume_inputs({"ticker": "BTC/USD", "asset_type": "crypto", "bias": "bullish"})
     assert inp.relative_volume is None and inp.trend_confirms is None
 
@@ -94,7 +99,7 @@ def test_validation_price_uses_yahoo_when_polygon_unavailable(svc, monkeypatch):
     # Polygon returns no key; Yahoo provides the price; Alpaca never consulted.
     # Patches target market_context since PR6 moved the quote chain there
     # (declared retarget — assertions unchanged; the service method delegates).
-    monkeypatch.setattr(market_context, "fetch_polygon_intraday",
+    monkeypatch.setattr(market_context, "fetch_intraday",
                         lambda ticker: {"status": "disabled", "reason": "no key"})
     monkeypatch.setattr(market_context, "fetch_yahoo_price",
                         lambda ticker: {"status": "ok", "last_price": 88.0})

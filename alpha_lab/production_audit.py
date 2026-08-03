@@ -61,6 +61,7 @@ def build_audit(db_path: str | None = None, day: date | None = None) -> dict[str
         "automation": _automation_state(),
         "polygon": {"today": 0, "total": 0, "latest": ""},
         "sec": {"today": 0, "total": 0, "latest": ""},
+        "catalysts_today": 0,          # ALL sources, not just Polygon/SEC
         "ideas_today": 0,
         "paper_trades_today": 0,
         "dry_run_trades_today": 0,
@@ -103,6 +104,16 @@ def build_audit(db_path: str | None = None, day: date | None = None) -> dict[str
                 POLYGON_LIKE,
             ),
         }
+        # Every catalyst source counts toward "did the radar see anything today".
+        # Keyed off no source filter on purpose: post-Polygon-cancellation the
+        # vendor lane is a rotating slice, so Yahoo/Benzinga/Tiingo/SEC rows are
+        # what keep the pipeline fed.
+        audit["catalysts_today"] = count(
+            "SELECT COUNT(*) FROM catalyst_events "
+            "WHERE datetime(discovered_at) >= datetime(?) AND datetime(discovered_at) < datetime(?)",
+            start,
+            end,
+        )
         audit["sec"] = {
             "today": count(
                 "SELECT COUNT(*) FROM catalyst_events WHERE (source LIKE ? OR source LIKE ?) "
@@ -228,8 +239,12 @@ def _is_scanner_error(payload_json: Any) -> bool:
 def data_reasons(audit: dict[str, Any]) -> list[str]:
     """Yellow-level reasons derived purely from the data side of the audit."""
     reasons: list[str] = []
-    if audit["polygon"]["today"] == 0:
-        reasons.append("Polygon gathered no alpha today")
+    # Post-Polygon-cancellation (2026-08) the vendor news lane runs on the free
+    # tier's rotating window, so zero rows on a given day is normal rather than
+    # unhealthy. What still matters is that SOME catalyst source produced rows —
+    # a total blackout across every source is the real alarm.
+    if audit["catalysts_today"] == 0:
+        reasons.append("no catalyst events gathered today (all sources quiet)")
     if audit["sec"]["today"] == 0:
         reasons.append("SEC EDGAR gathered no alpha today")
     if audit["ideas_today"] == 0:

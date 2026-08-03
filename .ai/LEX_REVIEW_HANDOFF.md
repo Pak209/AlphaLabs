@@ -4057,3 +4057,573 @@ Deployed merged PRs #26/#27/#28 (x402 UA fix, real-send test button, Portfolio p
 
 ### Next Recommended Task
 Human: merge PR #29, complete iMessage operator setup, tap Send test notification; Circle faucet captcha still pending for x402 on-chain probe
+
+
+## 2026-07-11 22:00 PT — Claude
+
+Branch: feat/pv-compare-scheduled
+Commit: b95bc48
+Working Tree: clean
+
+### Summary
+Deployed PR #30 (deploy tolerates append-only journal + PakOS AGENTS.md rule); services restarted with iMessage env loaded (ALERT_IMESSAGE_ENABLED/TO confirmed in scheduler process env). iMessage first real send TIMED OUT after 20s — signature of the one-time macOS Automation consent prompt ('python/dashboard wants to control Messages') appearing unanswered or not surfacing in the launchd session; push delivered fine in the same call. User must click Allow on the mini's screen (or grant Automation for the dashboard process manually) before iMessage delivers; blocked on Actions Needed 'Set up iMessage alert channel'. Answered user: the 'You can be reached at' checkbox is irrelevant since AlphaLabs only SENDS — what matters is ALERT_IMESSAGE_TO = the number the personal iPhone receives at. Separately, wired the Polygon-vs-Alpaca PV comparison as a scheduled job (PR #31): extracted compare_pv_sources(write=True) shared by CLI + new service.run_pv_source_compare(); scheduler job mon-fri 12:30 PT appends one evidence JSON/session to data/pv_compare (was a single Jul-9 probe); job count 19->20 (two pins: test_scheduler + test_agent_status).
+
+### Files Modified
+- scripts/pv_source_compare.py
+- alpha_lab/service.py
+- alpha_lab/scheduler.py
+- alpha_lab/tests/test_scheduler.py
+- alpha_lab/tests/test_agent_status.py
+- alpha_lab/tests/test_pv_source_compare.py
+
+### Commands / Tests Run
+- ./scripts/deploy_mini.sh
+- POST /api/notifications/test force_dry_run:false (iMessage eligible)
+- .venv/bin/python -m pytest alpha_lab/tests -q
+- compare_pv_sources(write=False) live off-hours
+
+### Results
+- deployed 2575018 (PR #30), dashboard 200, iMessage env loaded into services
+- push delivered; imessage osascript timed out 20s (Automation prompt pending on mini screen)
+- 587 passed (4 new PV-compare tests; job count 19->20)
+- 29/29 both-ok; 3 direction-agreement, 0 rel-vol-usable (expected after close — why job runs mid-session)
+
+### Risks / Blockers
+- iMessage undelivered until the macOS Automation grant is clicked on the mini; if the launchd agent cannot surface the prompt, may need to grant via a GUI Terminal send or tccutil/System Settings
+
+### Next Recommended Task
+User: click Allow on the mini's Automation prompt, then tell Claude to re-fire the iMessage test. Merge PR #31 + deploy to activate the daily PV job. Circle faucet captcha still pending.
+
+
+## 2026-07-12 13:12 PT — Claude
+
+Branch: feat/imessage-deep-link
+Commit: 2355fa2
+Working Tree: modified
+
+### Summary
+iMessage channel verified end-to-end by the user: banner on the iPhone lock screen from the dedicated 'PakMini' sender — no Automation prompt needed (grant was already recorded from the first attempt's timeout). Audit: imessage sent/ok at 2026-07-12 20:07 UTC alongside pwa_push sent=1. Follow-up shipped on feat/imessage-deep-link (PR #32): every iMessage now ends with an absolute click-through URL reusing the push channel's _click_url mapping — APPROVAL_REQUIRED/RISK_KILL link to /#approvals, others to /#alerts/<id>; base from ALPHALAB_PUBLIC_BASE_URL (default alpha.pak-labs.com tunnel), empty disables. Note the commit message says 590 tests; the correct count is 589 (PR body corrected).
+
+### Files Modified
+- alpha_lab/notifications.py
+- alpha_lab/tests/test_imessage_channel.py
+
+### Commands / Tests Run
+- .venv/bin/python -m pytest alpha_lab/tests -q
+
+### Results
+- 589 passed (deep-link pins: approvals verbatim, per-alert detail, empty-base opt-out)
+
+### Risks / Blockers
+- Tapping the link opens Safari, not the PWA — Cloudflare Access may prompt login once per session
+
+### Next Recommended Task
+Human: merge PR #32; Claude deploys and fires an APPROVAL_REQUIRED test so the tappable approvals link is verified on the phone. Circle faucet captcha remains the only other open action.
+
+
+## 2026-07-12 13:37 PT — Claude
+
+Branch: fix/resilient-refresh
+Commit: 38becef
+Working Tree: modified
+
+### Summary
+Approvals deep link verified working by user (PR #32 deployed, APPROVAL_REQUIRED test tapped through to the queue) — but the page sat at 'Refreshing...'. Diagnosis: NOT a keepalive/sleep issue (user asked about a Nomi-style ping — services are launchd-hot); the boot batch awaits 20 parallel GETs with a bare Promise.all and no error path, and three endpoints are pathological when measured locally: /api/performance/report >30s (timed out), /api/brief/daily ~24s, /api/catalysts/radar ~22s. Sub-second approvals data was hostage to slow panels; any rejection pinned the label forever. Fix on fix/resilient-refresh (PR #33): every batched read goes through soft(path, stateKey) — 12s abort timeout, failure keeps the panel's last good state value and counts it stale; batch can no longer reject; label always resets and reads 'Refreshed HH:MM · N stale' when degraded. Assets app.js v54 / SW cache v20. Backend slowness of the three endpoints filed as a separate spawn-task (profile + short-TTL caching / move inline vendor fetches off the GET path).
+
+### Files Modified
+- alpha_lab/static/app.js
+- alpha_lab/static/index.html
+- alpha_lab/static/sw.js
+
+### Commands / Tests Run
+- curl -w %{time_total} loop over all 18 dashboard GETs on :8787
+- .venv/bin/python -m pytest alpha_lab/tests -q
+
+### Results
+- performance/report 30s timeout (http 000), brief/daily 23.9s, catalysts/radar 22.5s; everything else <5s
+- 589 passed (frontend-only); node --check clean
+
+### Risks / Blockers
+- Until the backend follow-up lands, the three slow panels will regularly show as stale on mobile/tunnel loads (12s soft timeout) — data remains last-good, not blank
+
+### Next Recommended Task
+Human: merge PR #33, Claude deploys; then retap the iMessage link to confirm approvals renders immediately. Backend endpoint profiling tracked as spawned task. Circle faucet captcha still the last open action.
+
+
+## 2026-07-12 13:54 PT — Claude
+
+Branch: feat/mobile-approval-cards
+Commit: 3141a81
+Working Tree: modified
+
+### Summary
+Deployed PR #33 (resilient refresh) and user verified the approvals deep link end-to-end on the phone: page rendered immediately with 'Refreshed 1:47 PM · 3 stale' (the three slow endpoints correctly sidelined). Field feedback: one approval card took 4+ screens of scrolling to reach the buttons. Shipped feat/mobile-approval-cards (PR #34): card reordered to header -> compact Entry/Stop/Target decision strip -> action buttons (Approve+Paper Trade/Approve only/Reject lead) -> full rationale/risks/sources behind a native details disclosure. Verified in-browser at 375px: ticker to Approve in ~1.5 screens. No handler/API changes. Assets app v55/css v50/cache v21. x402: sandbox server on :8791 confirmed alive, faucet tab still staged (captcha awaiting user), fresh balance watcher armed.
+
+### Files Modified
+- alpha_lab/static/app.js
+- alpha_lab/static/styles.css
+- alpha_lab/static/index.html
+- alpha_lab/static/sw.js
+
+### Commands / Tests Run
+- .venv/bin/python -m pytest alpha_lab/tests -q
+
+### Results
+- 589 passed (frontend-only); node --check clean; 375px render verified in browser
+
+### Risks / Blockers
+- None new — approval semantics and handlers untouched; only card layout
+
+### Next Recommended Task
+Human: merge PR #34, Claude deploys; then the faucet captcha completes the x402 on-chain probe (watcher armed)
+
+
+## 2026-07-12 15:58 PT — Claude
+
+Branch: docs/m3-sandbox-proven
+Commit: c64598a
+Working Tree: modified
+
+### Summary
+M3-SANDBOX PROVEN ON-CHAIN: first settled x402 payment through the platform. User completed the Circle faucet via their own Chrome (Claude staged the form via browser tools; invisible reCAPTCHA passed with no challenge — no captcha was completed by the agent). Funded probe ran automatically when the balance watcher fired: 402 challenge -> EIP-3009 signature from throwaway payer 0x60A8...D58E -> x402.org facilitator verify -> /v1/catalysts served (25 events) -> settle -> $0.02 testnet USDC on Base Sepolia, tx 0x86a8cd0ec800bc5dc8c9b3f5cc273764b6bec14ccdf2e9ad97186dad7e8ff0de (block 44064364, status 0x1). Evidence verified: on-chain receipt, receiver wallet holds exactly 20000 atomic ($0.02), payments row nonce->tx in intel store, usage metered under x402:<payer> with payment id linked. Probe server on :8791 shut down; docs PR marks the milestone. Also deployed PR #34 earlier this session (mobile approval cards + unpinned header).
+
+### Files Modified
+- docs/INTELLIGENCE_PLATFORM_PLAN.md
+
+### Commands / Tests Run
+- x402_payer.py probe against :8791 (funded)
+- eth_getTransactionReceipt + balanceOf via sepolia.base.org RPC
+
+### Results
+- HTTP 200, settlement success, tx on Base Sepolia; full 402->sign->verify->serve->settle loop
+- status 0x1 block 44064364; receiver +$0.02; payments/usage rows verified in probe intel store
+
+### Risks / Blockers
+- M3-live remains gated on business wallet + CDP KYB + counsel (launch checklist); facilitator v2 renames networks to eip155:84532 — migration note for live
+
+### Next Recommended Task
+Human: merge the docs PR. Next build candidates: outcome-report/feature-attribution products (M5 pull-forward, license-clean) or M4 prep pending human checklist items
+
+
+## 2026-07-12 16:09 PT — Claude
+
+Branch: feat/intel-outcome-attribution
+Commit: e374330
+Working Tree: modified
+
+### Summary
+Shipped outcome-report ($0.05) + feature-attribution ($0.10) intel products on feat/intel-outcome-attribution (PR #36) — M5 pull-forward wrapping the diagnostics-era builders (alpha_lab.outcomes/attribution) in the standard envelope. Aggregates only (percent moves/counts; no dollars/positions/orders — forbidden-fragment sweep enforced); sample-size honesty in envelope confidence (measured >=30 outcomes else directional); caveats ride in data. REST routes + MCP tools (4->6). Live smoke on real DB: 1339 evaluated outcomes, top predictor sub_materiality (rho 0.181, +15pp hit-rate split delta), dead inputs component_macro/sub_surprise/sub_novelty correctly flagged. Also wrote docs/M4_LAUNCH_OPERATIONS.md (same PR): the three launch tracks — CDP KYB, licensing counsel, M4 public exposure — sequenced with every item marked HUMAN vs AGENT, counsel briefing questions distilled from COMMERCIAL_LAUNCH_REVIEW.md, and the build-now Track-3 list (api tunnel config, intel LaunchAgent, landing page, status/faucet, registry drafts). Two PakOS actions filed (entity+KYB; counsel session). Guided-browser sessions offered for the CDP flow (user types credentials/IDs; agent navigates).
+
+### Files Modified
+- alpha_lab/intel_products.py
+- alpha_lab/intel_api.py
+- alpha_lab/intel_mcp.py
+- alpha_lab/tests/test_intel_platform.py
+- docs/M4_LAUNCH_OPERATIONS.md
+
+### Commands / Tests Run
+- .venv/bin/python -m pytest alpha_lab/tests -q
+- live smoke: outcome_report + feature_attribution on real DB
+
+### Results
+- 591 passed (new: envelope safety sweeps, gateway 401/200, small-sample honesty, MCP tool-set pin 4->6)
+- measured @1339 outcomes; sub_materiality top; 3 dead inputs flagged
+
+### Risks / Blockers
+- Counsel may draw the derived-works line differently than the LOW-risk read for outcome/attribution telemetry — INTEL_COMMERCIAL_MODE filters adjust to whatever counsel says
+
+### Next Recommended Task
+Human: merge PR #36; entity decision + counsel session + CDP KYB (PakOS actions filed). Agent next: Track-3 build-now items (intel LaunchAgent, api tunnel config unrouted, landing page, registry drafts) on request
+
+
+## 2026-07-12 16:43 PT — Claude
+
+Branch: feat/intel-outcome-attribution
+Commit: e8a3f84
+Working Tree: modified
+
+### Summary
+DECISION OF RECORD: self-serve licensing posture adopted (user explicitly declined counsel; 'whichever route for Polygon that doesn't get me sued'). Implemented on feat/intel-outcome-attribution (PR #36, 3rd commit): calibration/outcome-report/feature-attribution now FREE during beta (catalog price 0.0) so no commercial derived-works reading attaches to a sale — keys still required, metered, rate-limited. Gateway payment lane skips zero-price products: keyless callers get the key hint (401), never a zero-dollar 402; a payment header on a free product is ignored (test-pinned, no payments row). Paid surface = engine-native + SEC-EDGAR only (unchanged from M2c). Runbook Track 2 rewritten as the posture: buy licenses not opinions (CoinGecko Analyst for crypto context; Polygon commercial tier only if Polygon-derived paid products ever wanted); brief stays deferred; Polygon renewal ~Aug 9 IS the licensing decision, settled by the daily PV-comparison evidence; counsel revisited only if revenue becomes material, a vendor objects, or enterprise requires reps. PakOS counsel action re-filed as RESOLVED/dismissible; KYB action unchanged (sole-prop path viable).
+
+### Files Modified
+- alpha_lab/intel_products.py
+- alpha_lab/intel_gateway.py
+- alpha_lab/tests/test_intel_x402.py
+- docs/M4_LAUNCH_OPERATIONS.md
+
+### Commands / Tests Run
+- .venv/bin/python -m pytest alpha_lab/tests -q
+
+### Results
+- 592 passed (new pin: free products never enter the payment lane)
+
+### Risks / Blockers
+- Residual: vendor could still object to free telemetry products — accepted knowingly; realistic exposure at this scale is a takedown letter, and the posture minimizes attachable commercial use
+
+### Next Recommended Task
+Human: merge PR #36; Polygon renewal decision ~Aug 9 with PV evidence. Agent: Track-3 build-now items (intel LaunchAgent, unrouted api tunnel config, landing page, registry drafts) on request
+
+
+## 2026-07-12 16:55 PT — Claude
+
+Branch: feat/intel-track3
+Commit: 09e9fc7
+Working Tree: modified
+
+### Summary
+Track 3 built on feat/intel-track3 (PR #37): com.alphalab.intel-api LaunchAgent bootstrapped live (loopback :8790, sources .env, KeepAlive, deploy_mini.sh kickstarts when present) — the commercial surface is now a managed service; GET / landing/pricing page rendered from the catalog (beta posture visible, disclaimer, quickstart, MCP pointer; forbidden-fragment sweep on the HTML); scripts/intel_issue_key.py beta key faucet (issue/revoke/list, hash-only storage, revocation test-pinned); deploy/api-hostname.md stages the api.pak-labs.com ingress + activation/rollback commands (NO Access on this hostname by design — auth is keys/x402; nothing routed); examples/intel/registry_submissions.md paste-ready for 5 registries. Discovered PR #36 was merged before the final two posture commits landed — cherry-picked them onto this branch (telemetry free-in-beta + gateway guard; runbook consistency), so merge #37 to get the complete decision of record. Verified live: /health products=8, landing renders, keyless paid 401. Suite 594 passed.
+
+### Files Modified
+- scripts/run_intel_api.sh
+- deploy/com.alphalab.intel-api.plist.template
+- scripts/intel_issue_key.py
+- deploy/api-hostname.md
+- examples/intel/registry_submissions.md
+- alpha_lab/intel_api.py
+- scripts/deploy_mini.sh
+- alpha_lab/tests/test_intel_platform.py
+
+### Commands / Tests Run
+- launchctl bootstrap gui/uid com.alphalab.intel-api + curl :8790/health and /
+- .venv/bin/python -m pytest alpha_lab/tests -q
+
+### Results
+- agent PID 51592 running; health ok products=8; landing renders Free (beta); keyless paid 401
+- 594 passed (landing safety sweep, key CLI roundtrip)
+
+### Risks / Blockers
+- PR #36 merged without the last two posture commits — they ride PR #37; until merged, main lacks the free-in-beta pricing (running service already has it via working tree... service runs from repo checkout: currently the track3 branch)
+
+### Next Recommended Task
+Human: merge PR #37 (completes the posture + Track 3), then deploy. M4 flip items staged and documented; KYB (PakOS action) unlocks mainnet x402
+
+
+## 2026-07-12 18:17 PT — Claude
+
+Branch: feat/cdp-facilitator-auth
+Commit: c5fd2a9
+Working Tree: modified
+
+### Summary
+Guided CDP session completed with user driving credentials: CDP account created (entity Daniel Kimoto, Live), secret API key issued (user stored + added CDP_API_KEY_ID/SECRET to .env; verified present without printing — 36/88 chars, Ed25519). KEY FINDING: no KYB gate on x402 — the portal's verification banner is for custodial payment APIs only; the x402 settlements dashboard has no verification wall and settlement authenticates with the API key alone. Built the CDP facilitator auth adapter on feat/cdp-facilitator-auth (PR #38): per-request EdDSA JWT (uri-bound, 120s, per CDP v2 auth docs) hand-rolled on existing cryptography dep; precedence static bearer > CDP JWT > unauthenticated. PROVEN against Coinbase production: sandbox pointed at api.cdp.coinbase.com/platform/v2/x402 with the real key settled first try on Base Sepolia (tx 0xeaecaed5e6152358bfb832575195824ba9156d3ea72eb6990266b129f17b9a1a). M3-live now requires ONLY: INTEL_X402_MODE=live + mainnet INTEL_X402_PAY_TO (dedicated business wallet — the one remaining human piece; recommended fresh Coinbase Wallet self-custody named AlphaLabs). No secrets recorded anywhere; key values never displayed to the agent.
+
+### Files Modified
+- alpha_lab/intel_x402.py
+- alpha_lab/tests/test_intel_x402.py
+
+### Commands / Tests Run
+- .venv/bin/python -m pytest alpha_lab/tests -q
+- sandbox probe via CDP production facilitator (testnet USDC)
+
+### Results
+- 597 passed (JWT structure + signature verification, config precedence)
+- verify+settle success first try; tx 0xeaecaed5... on Base Sepolia; auth adapter format confirmed exact
+
+### Risks / Blockers
+- CDP x402 dashboard metrics did not yet reflect the testnet settlement (may lag or count mainnet only) — cosmetic; on-chain tx is the evidence
+
+### Next Recommended Task
+Human: merge PR #38; create the dedicated business wallet (fresh Coinbase Wallet, new seed, named AlphaLabs) — then the live flip is three env lines + one real-cents probe. KYB action in PakOS can be downgraded/dismissed (not required for x402)
+
+
+## 2026-07-12 18:25 PT — Claude
+
+Branch: fix/mainnet-eip712-domain
+Commit: 47ecf97
+Working Tree: modified
+
+### Summary
+M3-live flip prep: user merged PR #38 and created the dedicated business wallet 0x5c23c3B534EFB7e7cD7edF2A67f5bBf978367fEf (checksum-verified; address only — agent never sees seeds). CRITICAL pre-flip catch: Base mainnet USDC's EIP-712 domain is name='USD Coin' version='2', not 'USDC' as configured — verified by matching the contract's on-chain DOMAIN_SEPARATOR (0x02fa7265...) against locally computed candidate hashes; only USD Coin/2 matches. Sepolia genuinely uses 'USDC' (two settled testnet payments), which is why sandbox worked while mainnet would have failed every payment signature silently. Fixed + value-pinned both networks on fix/mainnet-eip712-domain (PR #39, 598 passed). Fresh mainnet probe payer generated (throwaway, address to be funded with ~$0.50 real USDC by the user). Flip sequence: merge #39 -> user adds INTEL_X402_MODE=live + INTEL_X402_PAY_TO to .env -> deploy -> fund payer -> real-cents probe -> first mainnet revenue.
+
+### Files Modified
+- alpha_lab/intel_x402.py
+- alpha_lab/tests/test_intel_x402.py
+
+### Commands / Tests Run
+- eth_call DOMAIN_SEPARATOR() on Base mainnet USDC + candidate hash matching
+- .venv/bin/python -m pytest alpha_lab/tests -q
+
+### Results
+- on-chain 0x02fa7265... matches ONLY name='USD Coin' version='2' at chainId 8453
+- 598 passed (domain value pins for both networks)
+
+### Risks / Blockers
+- Do NOT flip live before PR #39 merges — the unfixed domain breaks all mainnet payments
+
+### Next Recommended Task
+Human: merge #39, add the two live env lines, fund the probe payer with ~$0.50 USDC on Base; Claude deploys and runs the first real-cents probe
+
+
+## 2026-07-12 18:54 PT — Claude
+
+Branch: docs/m3-live-shipped
+Commit: 63688d4
+Working Tree: modified
+
+### Summary
+M3-LIVE SHIPPED — FIRST REAL REVENUE. User merged PR #39 (mainnet domain fix), added INTEL_X402_MODE=live + INTEL_X402_PAY_TO=0x5c23c3B534EFB7e7cD7edF2A67f5bBf978367fEf to .env, funded the throwaway mainnet payer with $1. Deployed; live 402 verified (base mainnet, business wallet, USD Coin/2 domain, $0.02); probe paid the PRODUCTION intel service: HTTP 200, 25 catalyst events served, settlement via CDP facilitator succeeded — mainnet tx 0xaa9835d4f942eb77b4c540ec5a03adc272270879d7534d5e45161ff86a345fa7 (block 48559132, status 0x1). Business wallet balance verified $0.02; payments row (network=base, tx hash) + wallet-scoped metering in the production intel store. Docs PR marks the milestone. Platform state: revenue-capable end to end; remaining exposure steps are the staged M4 human flips (DNS + registry submissions). Payer throwaway retains ~$0.98 for future probes.
+
+### Files Modified
+- docs/INTELLIGENCE_PLATFORM_PLAN.md
+
+### Commands / Tests Run
+- x402_payer.py against production :8790 (mainnet keys)
+- eth_getTransactionReceipt + balanceOf on mainnet.base.org
+
+### Results
+- 402 -> signed -> verified -> served -> settled; $0.02 real USDC to the business wallet
+- status 0x1 block 48559132; business wallet exactly $0.02; production payments row recorded
+
+### Risks / Blockers
+- None new — live mode is on the loopback/tailnet service only until the M4 DNS flip; challenge advertises the business wallet (public info by design)
+
+### Next Recommended Task
+Human: merge the docs PR; M4 flips whenever ready (deploy/api-hostname.md + registry_submissions.md). Agent: on request — status/uptime page polish, more products (replay $0.25 at M5), or VPS migration planning (M6)
+
+
+## 2026-07-12 19:32 PT — Claude
+
+Branch: fix/landing-canonical-url
+Commit: none
+Working Tree: modified
+
+### Summary
+M4 FLIPPED — api.pak-labs.com IS PUBLIC. Sequence: pre-flip review caught the landing page rendering a literal {base} placeholder (fix on PR #41, awaiting merge); tunnel ingress added to ~/.cloudflared/alphalabs.yml (api.pak-labs.com -> 127.0.0.1:8790, NO Access by design — auth is keys/x402; config backed up to alphalabs.yml.bak-preapi); connector kickstarted (alpha.pak-labs.com verified healthy after, 302 = Access redirect as expected); DNS routed with explicit tunnel UUID. Public verification: /health ok products=8, landing page serving, keyless /v1/catalysts returns the live mainnet 402 challenge (business wallet payTo). Registry submissions: awesome-mcp-servers entry staged on the user's fork branch add-alphalabs-intelligence (auto-mode classifier correctly blocked agent-created public PR under user identity — user opens the PR with one click); the four form-based registries (mcp.so, Smithery, Glama, PulseMCP) need the user's logins — drafts ready in examples/intel/registry_submissions.md.
+
+### Files Modified
+- None (audit only).
+
+### Commands / Tests Run
+- cloudflared tunnel ingress validate + kickstart tunnel-alpha + route dns <UUID> api.pak-labs.com
+- curl https://api.pak-labs.com/health and / and /v1/catalysts from the public internet
+
+### Results
+- ingress valid; connector restarted; CNAME added; alpha surface healthy post-restart
+- health ok products=8; landing serves; keyless paid product 402 with mainnet challenge
+
+### Risks / Blockers
+- Landing page shows literal {base} until PR #41 merges + deploys — cosmetic, fix staged
+- No custom Cloudflare WAF/rate rules yet — gateway per-key limits + Cloudflare defaults only; add edge rules in the dashboard if abuse appears
+
+### Next Recommended Task
+Human: merge PR #41 (Claude deploys); open the awesome-mcp-servers PR from the fork branch (one click); optionally guided sessions for mcp.so/Smithery/Glama/PulseMCP submissions
+
+
+## 2026-07-12 22:29 PT — Claude
+
+Branch: feat/x402-bazaar-discovery
+Commit: 59dac0a
+Working Tree: modified
+
+### Summary
+Smithery registry LIVE + PUBLIC: pak-labs/alphalabs-intelligence published and listed (Unlisted unchecked, homepage set to api.pak-labs.com, description added), keyless capability scan enumerated all 6 tools (tools/list is unauthenticated by design — no scan credential needed; skipping the config parameter let the scan succeed). Then investigated x402 Bazaar: listing is AUTOMATIC on settlement through the CDP facilitator, but the merchant lookup for the business wallet (0x5c23...fEf) returned total:0 — root cause: our 402 challenge advertised a RELATIVE resource path (/v1/catalysts) while the Bazaar catalogs by absolute URL (every listed competitor uses full URLs). Fixed on feat/x402-bazaar-discovery (PR #43): resource now absolute via INTEL_PUBLIC_BASE_URL (default https://api.pak-labs.com), description capped at Bazaar's 500-char limit, added outputSchema pointing at /openapi.json; EIP-712 signing extra untouched/value-pinned. Suite 599 passed. Each paid GET endpoint catalogs on its NEXT real settlement — post-merge/deploy, run a fresh mainnet probe per paid product (market-snapshot $0.01, catalysts $0.02) from the payer (~$0.98 left) then verify via merchant lookup. Discovery endpoints confirmed working (queried live: /v2/x402/discovery/merchant + /resources return data).
+
+### Files Modified
+- alpha_lab/intel_x402.py
+- alpha_lab/tests/test_intel_x402.py
+
+### Commands / Tests Run
+- curl CDP /v2/x402/discovery/merchant?payTo=<business wallet>
+- .venv/bin/python -m pytest alpha_lab/tests -q
+
+### Results
+- total:0 — not yet indexed (relative resource URL was the cause)
+- 599 passed (challenge absolute-URL + Bazaar metadata pins)
+
+### Risks / Blockers
+- Bazaar excludes resources with no activity in 30 days — needs ongoing settlements to stay listed; a periodic self-probe or real traffic keeps entries warm
+
+### Next Recommended Task
+Human: merge PR #43 + deploy; then Claude runs one mainnet probe per paid GET product to catalog them and verifies via merchant lookup. Also pending: awesome-mcp-servers one-click PR (fork branch ready), merge PR #42 (llms.txt)
+
+
+## 2026-07-12 22:36 PT — Claude
+
+Branch: main
+Commit: none
+Working Tree: modified
+
+### Summary
+Deployed PR #43 (Bazaar absolute-URL discovery); live challenge confirmed advertising https://api.pak-labs.com/v1/catalysts with the business-wallet payTo. Ran two mainnet cataloging settlements from the throwaway payer (now ~$0.95 left): catalysts $0.02 (tx 0xcaa5b76eb37d3d4fff9e0de58fc44b83460750ad5622729c3272c9261cfdf021) and market-snapshot $0.01 (tx 0xc5300f24e3f86820d15f270680134c74d2c0fc0f82a0e234983ba811521e0b02), both HTTP 200 + settlement success. Bazaar merchant lookup still total:0 after ~2 min. Two findings: (1) CDP discovery cache latency is up to 10 min, so a longer poll is running in background; (2) the Bazaar's RICH discovery is an x402 v2 feature using extensions.bazaar {info:{input,output},schema}, while our server advertises x402Version:1 with the simpler outputSchema — baseline cataloging may still index from settlement, but full searchable/ranked entries want the v2 structure (a real follow-up, not brute-forceable). Not spending more probes guessing the v2 extension shape tonight.
+
+### Files Modified
+- None (audit only).
+
+### Commands / Tests Run
+- ./scripts/deploy_mini.sh + curl live challenge
+- 2x mainnet x402 settlement (catalysts, market-snapshot)
+- poll CDP /v2/x402/discovery/merchant?payTo=<wallet>
+
+### Results
+- deployed; resource now absolute https://api.pak-labs.com/v1/catalysts; payTo=business wallet
+- both HTTP 200, settlement success on Base mainnet
+- total:0 at 2 min; 10-min background poll in flight
+
+### Risks / Blockers
+- Bazaar rich discovery needs x402 v2 extensions.bazaar structure; our v1 challenge may only get baseline (or delayed) indexing — a v2 discovery-extension PR is the clean fix if the 10-min poll stays empty
+
+### Next Recommended Task
+If background poll shows total>0: Bazaar baseline works, done. If still 0: build a v2 extensions.bazaar discovery PR (info.input/output + schema) then one more settlement. Also pending: merge PR #42 (llms.txt), one-click awesome-mcp-servers PR
+
+
+## 2026-07-12 22:57 PT — Claude
+
+Branch: docs/x402-bazaar-findings
+Commit: fca27e6
+Working Tree: modified
+
+### Summary
+x402 Bazaar: NEGATIVE RESULT, honestly scoped. Merchant lookup for the business wallet stays total:0 after THREE mainnet settlements (catalysts, market-snapshot, + one carrying the documented extensions.bazaar {info,schema} structure tested locally against the real CDP facilitator — zero prod risk). Conclusion: v1-challenge + injected discovery fields does not index; full x402 v2 protocol end-to-end (or a non-public eligibility step) is the likely requirement. Discarded the unproven extensions.bazaar branch rather than merge misleading code. Wrote docs/X402_BAZAAR_FINDINGS.md + PR (docs/x402-bazaar-findings) with the tx evidence and a scoped, FLAGGED v2 follow-up (never migrate the working v1 lane speculatively). PR #43's absolute-URL fix was a genuine bug fix and stays merged. Stopped spending: payer ~$0.93 left, business wallet $0.07 earned total. Bazaar is additive, not a blocker — Smithery is live+listed and the platform is discoverable + earning without it.
+
+### Files Modified
+- docs/X402_BAZAAR_FINDINGS.md
+
+### Commands / Tests Run
+- 3x mainnet x402 settlement + CDP merchant-lookup polling (2x 10-min windows)
+
+### Results
+- all settlements HTTP 200/success; merchant lookup total:0 throughout — not indexed
+
+### Risks / Blockers
+- Full Bazaar listing needs x402 v2 (larger effort, flagged/side-by-side only) or CDP support; do NOT migrate the proven v1 revenue lane speculatively
+
+### Next Recommended Task
+Bazaar parked with evidence. Immediate one-click items remain: merge PR #42 (llms.txt) + PR (bazaar findings), open the awesome-mcp-servers fork PR. v2 Bazaar lane is a scoped future task, not urgent.
+
+
+## 2026-07-18 17:07 PT — Claude
+
+Branch: main
+Commit: none
+Working Tree: modified
+
+### Summary
+Deployed PR #45 (Access-identity write auth) and activated it: user approved adding ALPHALAB_ACCESS_TEAM/AUD to .env (values already public in tunnel config). INCIDENT during env edit, caught and repaired: .env lacked a trailing newline so the appended ALPHALAB_ACCESS_TEAM line glued onto INTEL_X402_PAY_TO, which would have corrupted the payment wallet address — detected by exact-match verification greps, split surgically, all three lines verified byte-exact, and the live 402 challenge re-verified serving the correct business wallet payTo. Also reverted the leftover uncommitted extensions.bazaar edit in intel_x402.py per the findings-doc decision (unproven code, deliberately discarded) — it had blocked the deploy via the cleanliness check, working as designed. Post-deploy verification: Access envs loaded in dashboard process (2), forged Cf-Access-Jwt-Assertion header 401s against the live service (fail-closed confirmed live), no-credential writes 401, payment lane intact. Remaining: user taps an approval link on a device WITHOUT the stored token to confirm the end-to-end tokenless approval flow.
+
+### Files Modified
+- .env (2 lines added: ALPHALAB_ACCESS_TEAM/AUD — user-approved)
+- alpha_lab/intel_x402.py (reverted stray uncommitted experiment edit)
+
+### Commands / Tests Run
+- ./scripts/deploy_mini.sh
+- live probes: 402 challenge payTo, forged-header POST, bare POST
+
+### Results
+- deployed with fresh PIDs; health green
+- payTo = business wallet (env repair verified); forged header 401; no credential 401; Access envs loaded
+
+### Risks / Blockers
+- None new — Access path is additive and fail-closed; token lane unchanged for tailnet/CLI
+
+### Next Recommended Task
+Human: from the phone (any device without the stored token), tap an approval link and approve — confirms the tokenless flow end to end
+
+
+## 2026-07-18 19:13 PT — Claude
+
+Branch: feat/options-validation-rotation
+Commit: c0abc1a
+Working Tree: modified
+
+### Summary
+OPERATOR CONFIRMED the full mobile loop end to end: stale tab AUTO-RELOADED into the v57 review feed (self-healing update check from PR #47) and a tokenless Expire went through via verified Access identity — the vacation auth bug, stale-tab problem, and approval UX are all closed. Then investigated the operator's 'only PLTR and NVDA' observation: pipeline variety is actually healthy (13 distinct equity tickers via catalyst_radar + 17 via daily brief + 5 cryptos in 14 days); the monoculture was options_lifecycle_validation — 10 liquid candidates in a FIXED priority order where the first in-budget name (PLTR, always) won every run. Shipped feat/options-validation-rotation (PR #48): candidates_for_today() rotates deterministically by day-of-year (same-day reruns identical, journal-reproducible), OPTIONS_VALIDATION_CANDIDATES env override, liquidity/budget guards untouched. NVDA frequency is the radar working on the mega-cap-heavy CATALYST_WATCHLIST (26 symbols) — expanding that list is a one-line .env change if the operator wants broader equity coverage.
+
+### Files Modified
+- scripts/validate_options_lifecycle.py
+- alpha_lab/tests/test_options_validation_rotation.py
+
+### Commands / Tests Run
+- .venv/bin/python -m pytest alpha_lab/tests -q
+
+### Results
+- 614 passed (rotation: every name leads once per 10 days, same-day determinism, env override)
+
+### Risks / Blockers
+- None — rotation only reorders who is tried first; all liquidity/budget guards unchanged; options remain shadow + approval-gated
+
+### Next Recommended Task
+Human: merge PR #48 + deploy. Optional: expand CATALYST_WATCHLIST in .env beyond mega-cap tech for broader radar coverage. Tomorrow's validation run should lead with a non-PLTR name
+
+
+## 2026-07-18 21:11 PT — Claude
+
+Branch: fix/mcp-funnel-leaks
+Commit: d44f5ff
+Working Tree: modified
+
+### Summary
+Answered 'should I expect x402 traffic?' with log evidence: 652 requests hit api.pak-labs.com since the DNS flip — traffic EXISTS, conversion was zero due to identifiable funnel leaks. Biggest: 194 POSTs arrived at /mcp with the user's key passed as a QUERY PARAMETER (Smithery's gateway convention) while our gateway only read the Authorization header — a real would-be user failed auth ~194 times. Also: 6 probes for the well-known MCP server card (404), 58 robots/sitemap crawler hits (404), 5 /pricing guesses (404). Shipped fix/mcp-funnel-leaks (PR #49): /mcp accepts query-param keys when no header is present (header wins, test-pinned), MCP server card served, robots/sitemap/pricing routes added. Suite 616. STRUCTURAL gaps remaining, flagged for operator decisions: (1) no self-serve key faucet — landing says invite-only so every interested visitor dead-ends (runbook's first-100-calls-free faucet never built; posture call needed); (2) x402 Bazaar v2 migration still parked — wallet-funded agents cannot discover us (the primary agent-payments channel); (3) remaining registries (mcp.so/Glama/PulseMCP + awesome-mcp-servers fork PR) and human announcements (x402 showcase, r/mcp, Show HN) not done. Set expectations honestly: the x402 agent-payments market is young; even perfect discovery means slow organic revenue early.
+
+### Files Modified
+- alpha_lab/intel_api.py
+- alpha_lab/tests/test_intel_platform.py
+
+### Commands / Tests Run
+- usage/payments query + intel access-log analysis
+- .venv/bin/python -m pytest alpha_lab/tests -q
+
+### Results
+- 652 requests, 501 to /mcp, 194 with query-param keys (all 401), zero non-test payments
+- 616 passed
+
+### Risks / Blockers
+- The 194-attempt user may not return — the Smithery listing served broken auth for its first week
+
+### Next Recommended Task
+Human: merge PR #49 + deploy; decide the key-faucet posture (self-serve with caps vs invite-only); greenlight Bazaar v2 migration as the next major intel build; finish registry submissions
+
+
+## 2026-07-18 23:00 PT — Claude
+
+Branch: feat/x402-v2-dual-stack
+Commit: 55fda09
+Working Tree: modified
+
+### Summary
+x402 v2 dual-stack built and shipped as PR #51, from the AUTHORITATIVE specs (coinbase/x402 specs/transports-v2/http.md + specs/extensions/bazaar.md fetched via gh): v2 is a headers transport (PAYMENT-REQUIRED / PAYMENT-SIGNATURE / PAYMENT-RESPONSE, base64 envelopes), CAIP-2 networks, amount field, top-level resource + extensions.bazaar (info input/output + validating schema) — explaining definitively why the earlier v1-shaped attempt never indexed. Implementation is DUAL-STACK: v1 JSON 402 body byte-identical (regression-pinned) + v2 header on the same response; payments accepted from either header; one nonce table spans both lanes. 623 tests. Also deployed the key faucet (PR #50) — verified live on the public URL. INCIDENT owned: tmp cleanup swept the old probe wallet key (~$0.91 test USDC stranded on-chain at the old payer address; key existed only in session scratchpad). New probe wallet generated with key stored durably at ~/.alphalab_probe_wallet.json (0600); canary needs ~$0.25 USDC on Base to the new address. Post-merge acceptance: one real v2 settlement via CDP then Bazaar merchant-lookup poll.
+
+### Files Modified
+- alpha_lab/intel_x402.py
+- alpha_lab/intel_gateway.py
+- alpha_lab/intel_api.py
+- alpha_lab/tests/test_intel_x402.py
+
+### Commands / Tests Run
+- .venv/bin/python -m pytest alpha_lab/tests -q
+
+### Results
+- 623 passed (dual-stack 402 pinned, v2 settle/replay/mismatch, v1 lane byte-identical)
+
+### Risks / Blockers
+- Old probe wallet funds stranded (test money, bounded loss, process fixed); Bazaar indexing still unproven until the funded v2 canary runs
+
+### Next Recommended Task
+Human: merge PR #51, deploy, send ~$0.25 USDC (Base) to the new probe address; agent then runs the v2 canary + Bazaar poll. Human distribution items walked through in chat
+
+
+## 2026-07-19 00:19 PT — Claude
+
+Branch: main
+Commit: none
+Working Tree: modified
+
+### Summary
+DISTRIBUTION ARC COMPLETE. x402 Bazaar: INDEXED after the payload-injection fix (PR #52, merged+deployed) — merchant lookup returns the catalysts resource with full discovery metadata; root cause was the spec's facilitator-behavior section (extension must ride the PaymentPayload the facilitator receives, server now injects its own declaration). v2 canary settled $0.02 on mainnet through prod. Registries: mcp.so submitted (free tier, remote server, user confirmed — NOTE their form defaulted to the $39 paid tier and was caught before any pay click); Glama connector submitted (user confirmed); awesome-mcp-servers PR #9962 rebased to MERGEABLE; PulseMCP pivot discovered — they ingest from the Official MCP Registry now, so published there instead: io.github.Pak209/alphalabs-intelligence v1.0.0 via mcp-publisher (official binary v1.8.0 installed to ~/bin with user approval; GitHub device-flow auth, user authorized; two schema fixes: description <=100 chars, namespace case must match GitHub exactly). Registry search verified returning our entry with the remote URL. PulseMCP + other registry ingest follows automatically. Remaining distribution: announcement drafts (Show HN / r/mcp / X) on request; x402 ecosystem-page PR staging on request.
+
+### Files Modified
+- ~/bin/mcp-publisher (installed, official release binary)
+- server.json (scratchpad, published)
+
+### Commands / Tests Run
+- mcp-publisher publish
+- Bazaar merchant lookup post-fix
+
+### Results
+- io.github.Pak209/alphalabs-intelligence v1.0.0 published; registry search returns entry with remote https://api.pak-labs.com/mcp
+- total=1, catalysts resource indexed with discovery metadata
+
+### Risks / Blockers
+- mcp.so/Glama listings pend their review queues; awesome PR pends maintainer; registry entry updates require re-publish via mcp-publisher (token in ~/.config/mcp-publisher)
+
+### Next Recommended Task
+Optional: announcement drafts + x402 ecosystem PR. Watch: first organic traffic in intel usage rollups + Bazaar-sourced calls; faucet signups in api_keys
