@@ -108,7 +108,9 @@ def test_empty_database_reports_no_ingestion(tmp_path: Path):
     assert audit["ideas_today"] == 0
     assert audit["ideas_to_trades"] == []
     reasons = audit["data_reasons"]
-    assert "Polygon gathered no alpha today" in reasons
+    # Post-cancellation the alarm is source-agnostic: a quiet vendor lane is
+    # normal on the free tier, a total catalyst blackout is not.
+    assert "no catalyst events gathered today (all sources quiet)" in reasons
     assert "SEC EDGAR gathered no alpha today" in reasons
     assert "no ideas generated today" in reasons
 
@@ -175,6 +177,7 @@ def test_data_reasons_clear_when_healthy():
     audit = {
         "polygon": {"today": 3},
         "sec": {"today": 1},
+        "catalysts_today": 12,      # all sources, what the alarm actually reads
         "ideas_today": 5,
         "scanner_errors_today": 0,
         "broker_unavailable_today": 0,
@@ -198,3 +201,26 @@ def test_ops_script_wires_production_audit_command():
     assert "production-audit)" in text
     assert "cmd_production_audit" in text
     assert "reports/production_audit" in text
+
+
+def test_catalyst_alarm_counts_every_source_not_just_polygon():
+    """Regression: the alarm once read a key nobody wrote, so it silently fell
+    back to Polygon+SEC only. Post-cancellation those two can both be quiet
+    while Yahoo/Benzinga keep the pipeline fed — that is a healthy day."""
+    healthy_via_other_sources = {
+        "polygon": {"today": 0},
+        "sec": {"today": 0},
+        "catalysts_today": 40,       # Yahoo/Benzinga/Tiingo carried the day
+        "ideas_today": 3,
+        "scanner_errors_today": 0,
+        "broker_unavailable_today": 0,
+        "paper_trades_today": 1,
+        "automation": {"scheduler_mode": "paper"},
+    }
+    # The SEC lane has its own (still valid) alarm; what must NOT fire is the
+    # all-sources-quiet one, since other providers produced 40 rows.
+    assert "no catalyst events gathered today (all sources quiet)" not in \
+        data_reasons(healthy_via_other_sources)
+
+    blackout = {**healthy_via_other_sources, "catalysts_today": 0}
+    assert "no catalyst events gathered today (all sources quiet)" in data_reasons(blackout)

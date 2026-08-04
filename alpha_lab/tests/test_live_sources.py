@@ -270,8 +270,19 @@ def test_alpaca_intraday_handles_missing_bars(monkeypatch):
     monkeypatch.setenv("ALPACA_SECRET_KEY", "s")
     monkeypatch.setattr(ls, "_fetch_json", lambda url, **kw: {"latestTrade": {"p": 10.0}})
     snap = ls.fetch_alpaca_intraday("XYZ")
-    assert snap["status"] == "ok"
-    assert snap["gap_pct"] is None and snap["relative_volume"] is None   # neutral downstream
+    # An incomplete IEX snapshot is an ERROR, not a neutral "ok". As the sole PV
+    # source (post-Polygon-cancellation) a silent ok/None pair would disable
+    # confirmation while looking healthy; an error lets fetch_intraday fail over.
+    assert snap["status"] == "error"
+    assert "incomplete" in snap["reason"]
+
+    # A complete snapshot still parses normally.
+    monkeypatch.setattr(ls, "_fetch_json", lambda url, **kw: {
+        "latestTrade": {"p": 11.0}, "prevDailyBar": {"c": 10.0, "v": 100},
+        "dailyBar": {"v": 250}})
+    good = ls.fetch_alpaca_intraday("XYZ")
+    assert good["status"] == "ok" and round(good["gap_pct"], 2) == 10.0
+    assert good["relative_volume"] == 2.5
 
 
 def test_sec_8k_items_name_the_event(monkeypatch):

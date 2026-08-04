@@ -124,6 +124,15 @@ def catalyst_source_accounting(payload: dict[str, Any]) -> dict[str, Any]:
             status = str(provider.get("status") or "unknown")
             if status == "ok":
                 responses += 1
+                # A provider can succeed overall while silently dropping symbols
+                # to rate limits (free-tier news). That degradation used to
+                # arrive as a hard error envelope; surface it here so scanner
+                # runs, agent status, and the daily audit can all see it.
+                dropped = int(provider.get("partial_failures") or 0)
+                if dropped:
+                    problems.append(
+                        f"{provider.get('name', 'provider')}: {dropped} symbol request(s) "
+                        "dropped (rate limited)")
             else:
                 name = provider.get("name", "provider")
                 reason = provider.get("reason") or provider.get("error") or status

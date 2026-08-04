@@ -31,7 +31,7 @@ from .market_context import (
     regular_equity_session_open, safe_market_payload, validation_price,
 )
 from .daily_brief import build_daily_market_brief
-from .live_sources import fetch_polygon_intraday
+from .live_sources import fetch_intraday
 from .market_data import (
     CRYPTO_ALLOWLIST,
     CRYPTO_COINS,
@@ -255,7 +255,7 @@ class AlphaLabService:
         if asset_type not in {"equity", "option"} or not ticker:
             return PriceVolumeInputs(bias=bias)
 
-        snap = fetch_polygon_intraday(ticker)
+        snap = fetch_intraday(ticker)
         if snap.get("status") != "ok":
             return PriceVolumeInputs(bias=bias)
 

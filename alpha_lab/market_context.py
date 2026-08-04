@@ -18,19 +18,21 @@ from zoneinfo import ZoneInfo
 
 from paper_trader.alpaca_client import AlpacaClient, load_credentials_from_env
 
-from .live_sources import fetch_polygon_intraday, fetch_yahoo_price
+from .live_sources import fetch_intraday, fetch_yahoo_price
 from .repository import AlphaLabRepository
 
 
 def validation_price(ticker: str) -> float | None:
     """Best-effort live quote for signal validation; never uses simulated prices.
 
-    Tries Polygon (needs a key), then Yahoo Finance (keyless, works on
-    networks that block the broker API), then Alpaca. The Yahoo fallback
-    means trade levels still populate when Polygon is unconfigured and Alpaca
-    is unreachable (e.g. restrictive school/campus Wi-Fi).
+    Tries the configured PV source (Alpaca by default since the Polygon stocks
+    plan was cancelled — see live_sources.fetch_intraday, which itself falls
+    through the other providers), then Yahoo Finance (keyless, works on
+    networks that block the broker API), then the Alpaca broker client. The
+    Yahoo fallback means trade levels still populate when the snapshot APIs are
+    unreachable (e.g. restrictive school/campus Wi-Fi).
     """
-    snap = fetch_polygon_intraday(ticker)
+    snap = fetch_intraday(ticker)
     if snap.get("status") == "ok":
         price = snap.get("last_price")
         if isinstance(price, (int, float)) and price > 0:
