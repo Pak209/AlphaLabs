@@ -4627,3 +4627,37 @@ DISTRIBUTION ARC COMPLETE. x402 Bazaar: INDEXED after the payload-injection fix 
 
 ### Next Recommended Task
 Optional: announcement drafts + x402 ecosystem PR. Watch: first organic traffic in intel usage rollups + Bazaar-sourced calls; faucet signups in api_keys
+## 2026-08-03 14:04 PT — Claude
+
+Branch: feat/alpaca-pv-primary
+Commit: 0e144fa
+Working Tree: clean
+
+### Summary
+Polygon cancellation decision + switchover. EVIDENCE REVIEW (4-lens workflow, adversarially verified): 17 sessions in alpha_lab/data/pv_compare/ = 492/493 both-ok, 333/333 direction agreement on rows with |gap|>=1% (the band that can affect scoring); decision-log replay showed every gate-passing trade at |gap| median 3.0pp / min 1.04pp vs the 0.25pp deadband where all 25 disagreements sit. Also established futures/options were ALREADY built for Polygon free tiers (documented rate limits) so they survive cancellation. Honest caveats surfaced: evidence sampled only at 12:30 PT (not the 5:50-6:35 AM gate window), and Alpaca IEX rel-vol disagrees on the rv>=1.0 crossing on ~17% of rows (bounded effect: volume only counts when price already confirms). SHIPPED feat/alpaca-pv-primary (PR #53): fetch_intraday resolver with ALPHALAB_PV_SOURCE (alpaca default), both PV call sites migrated, pv_source provenance key; free-tier Polygon News via rotating 4-symbol window under a lock (~1.3 req/min, full watchlist ~20min); pv_source_compare job retired; production_audit catalysts_today across ALL sources; ops System Controls relabeled + ALPHALAB_PV_SOURCE exposed; diagnostics report configured source. A SECOND adversarial review (3 lenses, 15 agents) caught a self-inflicted CRITICAL: the first throttled draft slept inline inside fetch_live_catalysts, which dashboard handlers (/api/catalysts, /api/brief/daily) call synchronously — would have blocked page loads ~105s and starved the 3-min poll (APScheduler max_instances=1 skips runs). Fixed by making rate control the window SIZE with no sleep at all. Review also caught two dead-code fixes of mine (catalysts_today read a key nobody wrote; setdefault provenance never fired) and a degraded-but-200 Alpaca snapshot masquerading as a neutral ok. 635 tests pass; live-verified gate confirm/disconfirm on real quotes and ~11s catalyst fetch.
+
+### Files Modified
+- alpha_lab/live_sources.py
+- alpha_lab/service.py
+- alpha_lab/market_context.py
+- alpha_lab/scheduler.py
+- alpha_lab/production_audit.py
+- alpha_lab/scanning.py
+- alpha_lab/routers/ops.py
+- scripts/diagnose_trading_pipeline.py
+- alpha_lab/tests/ (conftest.py + test_pv_source_routing.py new; 5 contracts updated)
+
+### Commands / Tests Run
+- .venv/bin/python -m pytest alpha_lab/tests -q
+- live: fetch_intraday + service._price_volume_inputs + fetch_live_catalysts against real market data
+
+### Results
+- 635 passed
+- NVDA +2.98pp bullish confirms; PLTR +12.4pp vs bearish thesis correctly disconfirms; catalyst fetch 10.7s (pre-fix design would have blocked ~105s); polygon news ok count=20 partial=0
+
+### Risks / Blockers
+- Alpaca IEX rel-vol is an exchange subset reading higher than consolidated; ~17% of rows disagree on the rv>=1.0 crossing, which can move PV scores inside the 0.25-1.0pp gap band the 333/333 evidence does not cover. Watch via the new pv_source provenance.
+- PV comparison evidence never sampled the 5:50-6:35 AM PT gate window (all runs were 12:30 PT) — opening-volatility behavior of the IEX feed is unmeasured
+
+### Next Recommended Task
+Human: cancel the Polygon stocks plan (free tier keeps news/futures/options working); merge PR #53 + deploy. No .env retuning required — defaults are free-tier safe. Optional later: ALPHALAB_PV_SOURCE stays the one-line lever if a commercial plan is ever bought.

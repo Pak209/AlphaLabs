@@ -152,6 +152,19 @@ TICKER_THEME: dict[str, str] = {
     "SMCI": "data_centers", "VRT": "data_centers", "DELL": "data_centers",
     "MSFT": "ai", "META": "ai", "GOOGL": "ai", "AAPL": "ai",
     "TSLA": "robotics", "PLTR": "ai",
+    # ── Rare-earth / permanent-magnet chokepoint (added 2026-08) ──────────
+    # Research: docs/RARE_EARTH_CHOKEPOINT.md. The binding constraint is the
+    # MIDSTREAM (heavy-REE separation ~98-99% China, and oxide->metal->alloy
+    # metallization), not mining and not actuator assembly. Only US-listed
+    # names liquid enough for a reliable IEX snapshot are mapped here.
+    "MP": "rare_earth", "USAR": "rare_earth", "UUUU": "rare_earth",
+    "CRML": "rare_earth", "NB": "rare_earth", "REMX": "rare_earth",
+    "METC": "rare_earth", "AREC": "rare_earth", "ALOY": "rare_earth",
+    # Actuator layer — a SEPARATE chokepoint (precision strain-wave reducers,
+    # dominated by Tokyo-listed Harmonic Drive 6324.T, which is unreachable
+    # here). These are the liquid US-listed approximations; exposure is a
+    # small share of each company's revenue, so treat theme fit as weak.
+    "RRX": "robotics", "ALNT": "robotics", "MOG.A": "robotics",
     "TSM": "semiconductors", "ASML": "semiconductors", "ARM": "semiconductors",
     "ORCL": "ai", "AMZN": "ai",
     "VST": "energy", "CEG": "energy", "NEE": "energy",
@@ -167,6 +180,10 @@ THEME_PHASE: dict[str, str] = {
     "energy": "expansion",
     "defense": "expansion",
     "robotics": "expansion",
+    # Policy-driven buildout with a hard physical timeline: Western magnet
+    # capacity is funded but gated on metallization the West does not yet
+    # have, so narrative runs ahead of deliverable tonnage.
+    "rare_earth": "expansion",
     "crypto": "expansion",
     "emerging": "expansion_transition",
     "none": "fading",
