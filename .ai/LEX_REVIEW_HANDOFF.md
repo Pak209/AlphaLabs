@@ -4661,3 +4661,32 @@ Polygon cancellation decision + switchover. EVIDENCE REVIEW (4-lens workflow, ad
 
 ### Next Recommended Task
 Human: cancel the Polygon stocks plan (free tier keeps news/futures/options working); merge PR #53 + deploy. No .env retuning required — defaults are free-tier safe. Optional later: ALPHALAB_PV_SOURCE stays the one-line lever if a commercial plan is ever bought.
+## 2026-08-05 14:02 PT — Claude
+
+Branch: feat/rare-earth-chokepoint-theme
+Commit: a63718a
+Working Tree: clean
+
+### Summary
+Rare-earth/magnet chokepoint theme wired (PR #54) off a 16-agent web-sourced research workflow with independent fact-checking. KEY FINDING: the originating premise is off by one node. The 'do magnets' quote is REAL and verified (PA Defense & Innovation Summit 2026-07-15, AP-derived wire coverage), but the bottleneck is NOT actuator assembly — it is the midstream: heavy-REE separation (Dy/Tb ~98-99% China, hardest node) and metallization (oxide->metal->alloy, least visible), plus a meta-chokepoint where China export-controls the MACHINES (vacuum sintering furnaces, jet mills, strip casters). Mining is not the constraint (China ~69% of mine production but that stage is diversifying). Actuators have a SEPARATE constraint (precision strain-wave reducers, Harmonic Drive 6324.T Tokyo, unreachable from a US-listings pipeline) so the two are wired as different themes. THREE STRUCTURAL FACTS: (1) the purest node is UNTRADEABLE — Vulcan Elements, Noveon, e-VAC, Phoenix Tailings all private, so magnet headlines have no clean listed proxy and flow spills into MP/USAR as sentiment overflow the engine will mis-attribute; (2) the catalyst is politically contaminated (Navarro/1789 Capital reporting on the $620M Vulcan loan) so scandal prints and policy prints look identical to a keyword classifier while moving price opposite ways; (3) dilution is the sector base rate (S-3 -> 424B5 within days of catalysts) — already correctly bearish in our vocabulary. China policy moves the complex (2025-10-09 export controls: 9-55% in a day); US awards move one name. Highest-salience scheduled date: 2026-11-10 (China truce suspension expiry). Section 232 magnet tariffs NOT enacted (Proclamation 11001 deferred; report due 2026-07-13 with no public outcome found) — open catalyst window. EO 14415 (2026-07-20, DoD waiver curtailment from 2027-01-01) is the enacted, under-covered lever. SHIPPED: rare_earth theme+phase, 9 tickers mapped, actuator-layer approximations to robotics, chokepoint vocabulary (contractual/quantitative scores, aspirational MOU/LOI does not), investigation/conflict-of-interest guard class (verified policy bullish 90 vs scandal bearish 63), deliberate exclusion of thematic mislabels IDR/TROX/UAMY, docs/RARE_EARTH_CHOKEPOINT.md, 8 discrimination tests, 643 pass. All 7 proposed watchlist names verified priceable on the new Alpaca route. DETECTION ONLY — gates and approval rules untouched; no investment advice given or implied.
+
+### Files Modified
+- alpha_lab/scoring_engine.py
+- alpha_lab/catalysts.py
+- docs/RARE_EARTH_CHOKEPOINT.md
+- alpha_lab/tests/test_rare_earth_theme.py
+
+### Commands / Tests Run
+- .venv/bin/python -m pytest alpha_lab/tests -q
+- live fetch_intraday on MP/USAR/UUUU/CRML/NB/REMX/RRX
+
+### Results
+- 643 passed (8 new discrimination tests)
+- all 7 priced ok on the Alpaca route; RRX -16.6% matched the research's independent note of that drop
+
+### Risks / Blockers
+- Keyword bias is global: a China export restriction reads bullish for every ticker, correct for producers but backwards for consumers (robot/EV makers). Per-ticker conditioning is the fix if the theme earns it.
+- Magnet-manufacturing node has NO listed proxy (all private), so the engine will attribute magnet headlines to adjacent liquid names as sentiment overflow rather than fundamental exposure
+
+### Next Recommended Task
+Human: merge PR #54 + deploy; decide on the CATALYST_WATCHLIST expansion (7 names, needs .env edit + scheduler restart). Watch 2026-11-10 (China truce expiry) as the scheduled sector catalyst.

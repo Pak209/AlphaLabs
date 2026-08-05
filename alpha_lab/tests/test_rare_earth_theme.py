@@ -89,3 +89,33 @@ def test_heavy_rare_earth_terms_register():
     for term in ("dysprosium", "terbium", "metallization", "separation facility"):
         result = scored(f"Company announces {term} capacity milestone")
         assert result["catalyst_score"] > 50, term
+
+
+# ─── watchlist coverage contracts (50-symbol expansion) ──────────────────────
+
+def test_every_scanned_symbol_has_a_theme():
+    """An unmapped ticker resolves to theme 'none' -> phase 'fading', which
+    silently penalizes its narrative score. Scanning a symbol the engine
+    cannot contextualize is worse than not scanning it."""
+    import os
+    watchlist = [s.strip().upper() for s in
+                 os.getenv("CATALYST_WATCHLIST", "").split(",") if s.strip()]
+    if not watchlist:                      # env not loaded in this run
+        return
+    unmapped = [t for t in watchlist if t not in TICKER_THEME]
+    assert not unmapped, f"watchlist symbols missing a TICKER_THEME entry: {unmapped}"
+
+
+def test_rotation_covers_the_whole_watchlist_not_just_the_head():
+    """Providers cap symbols per poll. Truncating leaves the tail permanently
+    dark; rotating sweeps everything over a few cycles."""
+    from alpha_lab.live_sources import rotating_window
+    symbols = [f"S{i}" for i in range(50)]
+    seen = set()
+    for _ in range(5):                      # 5 polls at 10/poll
+        seen.update(rotating_window(symbols, 10, "test-provider"))
+    assert seen == set(symbols)
+
+    # a limit at or above the list returns everything and never rotates
+    assert rotating_window(symbols, 50, "k2") == symbols
+    assert rotating_window(symbols, 99, "k3") == symbols
