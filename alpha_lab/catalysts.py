@@ -47,6 +47,52 @@ CATALYST_KEYWORDS: dict[str, dict[str, Any]] = {
     "delisting": {"weight": -2.3, "bias": "bearish", "label": "delisting risk"},
     "bankruptcy": {"weight": -3.0, "bias": "bearish", "label": "bankruptcy risk"},
     "cuts guidance": {"weight": -2.0, "bias": "bearish", "label": "guidance cut"},
+
+    # ── Rare-earth / permanent-magnet chokepoint vocabulary (2026-08) ─────
+    # Research + sourcing: docs/RARE_EARTH_CHOKEPOINT.md.
+    #
+    # DIRECTIONAL CAVEAT, read before tuning: these weights are signed for
+    # PRODUCERS (the names mapped to the rare_earth theme). The same events
+    # are the opposite sign for consumers — a Chinese export restriction is
+    # scarcity pricing power for MP/USAR and an input-cost shock for a robot
+    # or EV maker. Keyword bias is global in this engine, so a rare-earth
+    # headline landing on a consumer ticker will read with the wrong sign.
+    # That is a known limitation, not an oversight.
+    #
+    # Signal quality is ordered deliberately: contractual and quantitative
+    # language scores; aspirational language does not (see the zero-weight
+    # block below). Historically the largest sector-wide moves came from
+    # CHINA policy, not US awards — US money moves one name, Chinese export
+    # policy moves the complex.
+    "export control": {"weight": 2.2, "bias": "bullish", "label": "China export control (supply shock)"},
+    "export restriction": {"weight": 2.2, "bias": "bullish", "label": "China export control (supply shock)"},
+    "export license": {"weight": 1.6, "bias": "bullish", "label": "export licensing regime"},
+    "offtake agreement": {"weight": 2.4, "bias": "bullish", "label": "binding offtake agreement"},
+    "offtake": {"weight": 1.9, "bias": "bullish", "label": "offtake arrangement"},
+    "price floor": {"weight": 2.3, "bias": "bullish", "label": "price floor / contract-for-difference"},
+    "dpa title iii": {"weight": 2.2, "bias": "bullish", "label": "Defense Production Act award"},
+    "defense production act": {"weight": 2.2, "bias": "bullish", "label": "Defense Production Act award"},
+    "office of strategic capital": {"weight": 2.0, "bias": "bullish", "label": "DoD strategic capital loan"},
+    "section 232": {"weight": 1.8, "bias": "bullish", "label": "Section 232 trade action"},
+    "first production": {"weight": 2.1, "bias": "bullish", "label": "first commercial production"},
+    "qualification": {"weight": 1.5, "bias": "bullish", "label": "customer qualification milestone"},
+    "prequalification": {"weight": 1.4, "bias": "bullish", "label": "customer qualification milestone"},
+    "sintered magnet": {"weight": 1.5, "bias": "bullish", "label": "magnet manufacturing milestone"},
+    "ndfeb": {"weight": 1.4, "bias": "bullish", "label": "NdFeB magnet reference"},
+    "dysprosium": {"weight": 1.6, "bias": "bullish", "label": "heavy rare earth (hardest chokepoint)"},
+    "terbium": {"weight": 1.6, "bias": "bullish", "label": "heavy rare earth (hardest chokepoint)"},
+    "separation facility": {"weight": 1.7, "bias": "bullish", "label": "separation capacity (midstream chokepoint)"},
+    "metallization": {"weight": 1.8, "bias": "bullish", "label": "oxide-to-metal capacity (least-visible chokepoint)"},
+
+    # Political contamination guard. Magnet policy headlines in 2026 run
+    # alongside a reported conflict-of-interest story, and a scandal print
+    # and a policy print look nearly identical to a keyword classifier while
+    # moving price in opposite directions. These make the difference legible.
+    "conflict of interest": {"weight": -2.0, "bias": "bearish", "label": "conflict-of-interest reporting"},
+    "congressional inquiry": {"weight": -1.8, "bias": "bearish", "label": "congressional inquiry"},
+    "subpoena": {"weight": -2.2, "bias": "bearish", "label": "subpoena"},
+    "federal probe": {"weight": -2.2, "bias": "bearish", "label": "federal investigation"},
+    "inspector general": {"weight": -1.7, "bias": "bearish", "label": "inspector general review"},
 }
 
 BROAD_MARKET_TERMS = [
