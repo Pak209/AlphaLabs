@@ -5,6 +5,7 @@ import logging
 import os
 import re
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from xml.etree import ElementTree
@@ -100,7 +101,7 @@ def _fetch_sec_filings(symbols: list[str]) -> dict[str, Any]:
         cik_by_symbol = _sec_cik_map(user_agent)
         catalysts = []
         cutoff = datetime.now(timezone.utc).date() - timedelta(days=int(os.getenv("SEC_LOOKBACK_DAYS", "3")))
-        for symbol in symbols[: int(os.getenv("SEC_MAX_SYMBOLS", "25"))]:
+        for symbol in rotating_window(symbols, int(os.getenv("SEC_MAX_SYMBOLS", "25")), "sec"):
             cik = cik_by_symbol.get(symbol)
             if not cik:
                 continue
@@ -206,6 +207,29 @@ def _sec_filing_text(symbol: str, form: str, items: str = "") -> tuple[str, str]
 _POLYGON_NEWS_CURSOR = 0
 _POLYGON_NEWS_LOCK = threading.Lock()
 _NEWS_DEFAULT_PER_POLL = "4"
+
+# Per-symbol providers each have a per-poll ceiling (rate limits, politeness,
+# latency). Truncating symbols[:N] means everything past N is NEVER covered —
+# invisible, and worse as the watchlist grows. Rotating means each poll takes
+# the next slice, so the whole list is swept over several cycles. Cursors are
+# per provider and lock-protected (APScheduler threads + request handlers).
+_ROTATION_CURSORS: dict[str, int] = {}
+_ROTATION_LOCK = threading.Lock()
+
+
+def rotating_window(symbols: list[str], limit: int, key: str) -> list[str]:
+    """Next `limit` symbols for provider `key`, advancing its cursor."""
+    if not symbols or limit <= 0:
+        return []
+    if limit >= len(symbols):
+        return list(symbols)
+    with _ROTATION_LOCK:
+        start = _ROTATION_CURSORS.get(key, 0) % len(symbols)
+        _ROTATION_CURSORS[key] = (start + limit) % len(symbols)
+    window = symbols[start:start + limit]
+    if len(window) < limit:
+        window += symbols[: limit - len(window)]
+    return window
 
 
 def _polygon_news_window(symbols: list[str]) -> list[str]:
@@ -433,7 +457,8 @@ def _fetch_yahoo_news(symbols: list[str]) -> dict[str, Any]:
         return _disabled("Yahoo Finance News", "Set YAHOO_NEWS_ENABLED=true to enable the keyless Yahoo RSS news feed.")
     try:
         catalysts = []
-        ticker_symbols = symbols[: int(os.getenv("YAHOO_NEWS_MAX_SYMBOLS", "10"))]
+        ticker_symbols = rotating_window(
+            symbols, int(os.getenv("YAHOO_NEWS_MAX_SYMBOLS", "10")), "yahoo")
         macro_symbols = [s.strip() for s in os.getenv("YAHOO_NEWS_MACRO_SYMBOLS", "^GSPC").split(",") if s.strip()]
         for symbol in [*ticker_symbols, *macro_symbols]:
             is_macro = symbol in macro_symbols or symbol.startswith("^")
@@ -483,9 +508,25 @@ def _watchlist(watchlist: list[str] | None) -> list[str]:
     return [symbol.upper() for symbol in raw if "/" not in symbol and symbol.upper() not in {"SPY", "QQQ", "IWM"}]
 
 
+_CIK_CACHE: dict[str, Any] = {"fetched_at": 0.0, "map": {}}
+
+
 def _sec_cik_map(user_agent: str) -> dict[str, str]:
+    """Ticker -> CIK, cached for a day.
+
+    This is SEC's full company_tickers.json (~1 MB). It was re-fetched on
+    EVERY catalyst poll — ~480 downloads/day of a file that changes rarely,
+    which is both slow in the poll path and impolite to sec.gov.
+    """
+    ttl = float(os.getenv("SEC_CIK_CACHE_TTL_SEC", "86400") or 86400)
+    now = time.time()
+    if _CIK_CACHE["map"] and now - _CIK_CACHE["fetched_at"] < ttl:
+        return _CIK_CACHE["map"]
     rows = _fetch_json(SEC_TICKERS_URL, headers={"User-Agent": user_agent})
-    return {str(row["ticker"]).upper(): str(row["cik_str"]).zfill(10) for row in rows.values()}
+    mapping = {str(row["ticker"]).upper(): str(row["cik_str"]).zfill(10)
+               for row in rows.values()}
+    _CIK_CACHE.update({"fetched_at": now, "map": mapping})
+    return mapping
 
 
 def _sec_filing_url(cik: str, accession: str, primary_doc: str) -> str:

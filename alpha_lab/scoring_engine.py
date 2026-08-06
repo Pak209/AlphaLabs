@@ -165,6 +165,20 @@ TICKER_THEME: dict[str, str] = {
     # here). These are the liquid US-listed approximations; exposure is a
     # small share of each company's revenue, so treat theme fit as weak.
     "RRX": "robotics", "ALNT": "robotics", "MOG.A": "robotics",
+    # Theme-completing additions for the 50-symbol watchlist. Every scanned
+    # ticker MUST appear here: an unmapped symbol resolves to theme "none",
+    # whose phase is "fading", which silently drags its narrative score.
+    "MU": "semiconductors", "MRVL": "semiconductors",
+    "ANET": "data_centers", "ITA": "defense", "BOTZ": "robotics",
+    # ── Pre-existing gap, found 2026-08-05 by the watchlist-coverage test ──
+    # These nine were being SCANNED but not mapped, so they resolved to theme
+    # "none" -> phase "fading" and scored narrative 26 instead of ~75-85. The
+    # penalty was a missing config entry, never a judgment about the names.
+    # Mapping them RAISES their narrative component (see PR notes).
+    "SMH": "semiconductors",
+    "XLE": "energy", "USO": "energy", "XOM": "energy",
+    "CVX": "energy", "OXY": "energy", "SLB": "energy",
+    "ARKK": "emerging", "SPCX": "defense",
     "TSM": "semiconductors", "ASML": "semiconductors", "ARM": "semiconductors",
     "ORCL": "ai", "AMZN": "ai",
     "VST": "energy", "CEG": "energy", "NEE": "energy",
