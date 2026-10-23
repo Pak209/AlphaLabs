@@ -20,7 +20,7 @@ _Last updated: 2026-07-02_
 - **Canonical repo:** `/Users/pak/Projects/AlphaLab` on the Mac mini; `main` = origin/main = running services (verified via first scripted deploy, PR #17 merge `2f542d9`).
 - **Deploys:** merge PR on GitHub → `./scripts/deploy_mini.sh` (ff-only pull + agent restarts + health + diagnose verification). Nothing auto-deploys.
 - **Access paths:** tailnet `https://dans-mac-mini.tailc4ac76.ts.net/` (phone PWA + push lives on THIS origin) and public `https://alpha.pak-labs.com` (Cloudflare Tunnel `alphalabs` + Access team `pak209`, owner-email policy, connector JWT armed — see docs/ALPHA_PUBLIC_ACCESS.md). `/` = Overview (full command center), `/review` = Dashboard (mobile).
-- **Services:** user LaunchAgents com.alphalab.{scheduler,dashboard} on 127.0.0.1:8787; venv Python 3.9.6 (EOL — migration is P3).
+- **Services:** user LaunchAgents com.alphalab.{scheduler,dashboard} on 127.0.0.1:8787 (+ intel-api on :8790); venv Python 3.12.13 (rebuilt 2026-10-22 from 3.9.6 for security fixes; old venv kept at `.venv.py39.bak` for rollback).
 
 ### Runtime posture (operator-set)
 - Scheduler **paper mode, automation armed** (human re-arm 2026-07-02): equity/crypto paper-learning UNATTENDED (`ALPHALAB_REQUIRE_PAPER_APPROVAL=false`).
@@ -4690,3 +4690,102 @@ Rare-earth/magnet chokepoint theme wired (PR #54) off a 16-agent web-sourced res
 
 ### Next Recommended Task
 Human: merge PR #54 + deploy; decide on the CATALYST_WATCHLIST expansion (7 names, needs .env edit + scheduler restart). Watch 2026-11-10 (China truce expiry) as the scheduled sector catalyst.
+
+
+## 2026-08-05 14:56 PT — Claude
+
+Branch: feat/watchlist-50-rotating-coverage
+Commit: 9d1fbd8
+Working Tree: clean
+
+### Summary
+Watchlist expanded 26 -> 50 (PR #55), but the expansion surfaced two problems fixed first. (1) PROVIDER TRUNCATION: every per-symbol catalyst provider took symbols[:N], so anything past N was never polled — at 50 symbols SEC would have covered only the first 26 and Yahoo only the first 10, leaving the newly added rare-earth names in a permanently dark tail while appearing configured. Generalized the Polygon-news rotation into rotating_window() with per-provider lock-protected cursors: SEC 25/poll (full sweep ~6 min), Yahoo 10/poll (~15 min), Polygon 4/poll (~37 min). (2) PRE-EXISTING SCORING BUG found by the new coverage contract test: nine ALREADY-SCANNED tickers (ARKK, SMH, USO, XLE, XOM, CVX, OXY, SLB, SPCX) had no TICKER_THEME entry, resolving to theme 'none' -> phase 'fading' and scoring narrative 26.0 vs 75-85 for mapped peers — a 59-point penalty from a missing config entry, suppressing every energy name in the watchlist since those symbols were added. Mapping them is a LIVE SCORING CHANGE (raises their narrative component, makes energy/ETF names likelier to clear gates) and was flagged as such in the PR for explicit review. Also fixed: _sec_cik_map re-downloaded SEC's ~1MB company_tickers.json on EVERY 3-min poll (~480/day) — now cached 24h. Final 50 all theme-mapped and verified priceable on the Alpaca route: energy 9, rare_earth 9, ai 8, semiconductors 8, robotics 5, data_centers 4, defense 4, crypto 2, emerging 1. New contract: every scanned symbol must have a theme entry. 645 pass. .env updated locally (backup .env.bak-watchlist26); scheduler restart pending deploy.
+
+### Files Modified
+- alpha_lab/live_sources.py
+- alpha_lab/scoring_engine.py
+- alpha_lab/tests/test_rare_earth_theme.py
+- .env (watchlist 50, SEC_MAX_SYMBOLS=25, YAHOO_NEWS_MAX_SYMBOLS=10; backup .env.bak-watchlist26)
+
+### Commands / Tests Run
+- .venv/bin/python -m pytest alpha_lab/tests -q
+- live fetch_intraday on the 12 new names + narrative rescoring check
+
+### Results
+- 645 passed
+- all priceable on Alpaca; XOM narrative 26.0 -> 75.5 after theme mapping
+
+### Risks / Blockers
+- LIVE SCORING CHANGE: nine previously-unmapped tickers now score ~50 points higher on the narrative component, so energy/ETF ideas become likelier to reach the approval queue. Bug fix, but it shifts selection — watch the first days of approvals.
+- At 50 symbols the per-symbol revisit interval lengthens (Polygon news ~37 min per full sweep), so detection latency for any single ticker increases even though coverage is now complete
+
+### Next Recommended Task
+Human: merge PR #55 + deploy (restart applies the new .env watchlist). Then watch whether the wider net + raised energy narrative changes approval-queue composition.
+
+
+## 2026-10-22 20:27 PT — Claude
+
+Branch: feat/watchlist-50-rotating-coverage
+Commit: none
+Working Tree: modified
+
+### Summary
+Security remediation for October 2026 advisories. Upgraded certifi 2026.6.17 -> 2026.10.19 (compromised eMudhra/emSign intermediates, GHSA-6q48-6c7w-9gw2). At human request, rebuilt .venv on Python 3.12.13 (from EOL 3.9.6) so the aiohttp/multidict fixes could install: aiohttp 3.13.5 -> 3.14.5 (9 advisories published 2026-10-19/20, e.g. GHSA-2g87-pp6c-29x5, CVE-2026-111064), multidict 6.7.1 -> 7.1.0. All other lock pins unchanged; py<3.11 backports (async-timeout, exceptiongroup, tomli) dropped. Scheduler, dashboard and intel-api were restarted with launchctl kickstart -k twice (after the certifi upgrade and after the venv swap), human-approved. No launchd plist, .env, trading logic or scheduler-mode changes.
+
+### Files Modified
+- requirements.lock
+- .ai/LEX_REVIEW_HANDOFF.md (Current State Summary: Services line refreshed)
+
+### Commands / Tests Run
+- .venv/bin/python -m pytest -q (py3.9 baseline, before rebuild)
+- python3.12 -m venv + pip install -r requirements.txt with lock pins as constraints; pytest -q on the new venv
+- launchctl kickstart -k gui/<uid>/com.alphalab.{scheduler,dashboard,intel-api}
+- .venv/bin/python scripts/diagnose_trading_pipeline.py
+
+### Results
+- Tests: 687 passed on py3.9 baseline; 687 passed on py3.12
+- /api/health 200; intel-api :8790 200; /api/safety-status byte-identical before/after (paper mode, automation armed - unchanged)
+- diagnose: Python runtime PASS 3.12.13; Alpaca paper connectivity PASS over HTTPS with new certifi
+- OSV re-check: no remaining advisories on aiohttp, multidict, certifi
+
+### Risks / Blockers
+- Older open advisories still pinned in lock: starlette 0.49.3, urllib3 2.6.3, anyio 4.12.1, cryptography 49.0.0, requests 2.32.5, pytest 8.4.2 - fixes now reachable on py3.12; starlette needs a fastapi bump
+- requirements.lock now needs Python >=3.10 (aiohttp 3.14); any other runner still on py3.9 must be rebuilt the same way
+- Rollback: mv .venv .venv.py312 && mv .venv.py39.bak .venv, then kickstart the three agents; .venv.py39.bak is excluded locally via .git/info/exclude
+- Some docs still describe the runtime as Python 3.9 (docs/HANDOFF_2026-06-15.md, docs/cowork-integration.md, docs/CODEBASE_HEALTH_AUDIT.md)
+
+### Next Recommended Task
+Open a PR upgrading starlette/fastapi, urllib3, anyio, cryptography, requests and pytest on py3.12 with a full test run and deploy_mini.sh verification; then delete .venv.py39.bak
+
+
+## 2026-10-22 21:23 PT — Claude
+
+Branch: feat/watchlist-50-rotating-coverage
+Commit: none
+Working Tree: modified
+
+### Summary
+Second security pass (follow-up to the 20:27 entry), human-requested: upgraded the remaining packages with open advisories in the py3.12 venv. starlette 0.49.3 -> 1.9.0 (5 advisories, 2 HIGH), fastapi 0.128.8 -> 0.161.1 (needed for starlette 1.x), urllib3 2.6.3 -> 2.8.0 (5 advisories, 4 HIGH), anyio 4.12.1 -> 4.15.1 (GHSA-82r6-8w77-94w6, CRITICAL TLS host name spoofing), cryptography 49.0.0 -> 50.0.2, requests 2.32.5 -> 2.34.2, pytest 8.4.2 -> 9.1.1. New transitive dependency: opentelemetry-api 1.45.1 (required by fastapi). Test-only fix in test_api_route_manifest.py: FastAPI 0.16x keeps each include_router() target as one wrapper entry in app.routes, so the helper now walks into included routers. MANIFEST is unchanged (75 routes). Scheduler, dashboard and intel-api restarted with launchctl kickstart -k, human-approved. No runtime code, launchd, .env or scheduler-mode changes.
+
+### Files Modified
+- requirements.lock
+- alpha_lab/tests/test_api_route_manifest.py (test helper only; MANIFEST unchanged)
+
+### Commands / Tests Run
+- fresh py3.12 test venv: pip install -r requirements.lock, then the upgrades; pip check; pytest -q
+- pytest alpha_lab/tests/test_api_route_manifest.py on both the old and new venvs
+- launchctl kickstart -k gui/<uid>/com.alphalab.{scheduler,dashboard,intel-api}
+- .venv/bin/python scripts/diagnose_trading_pipeline.py
+
+### Results
+- Before the helper fix: 686 passed, 1 failed (the manifest missed 6 ops-router routes; all 6 still returned 200 via TestClient). After: 687 passed on the new venv; the manifest test also passes on the old FastAPI
+- /api/health 200; intel-api :8790 200; db-status, system-controls, ops/agent-status, diagnostics/rejection-waterfall and /static/app.js all 200; public endpoints responding
+- /api/safety-status byte-identical before/after (paper mode, automation armed - unchanged); diagnose: Python 3.12.13 PASS, Alpaca paper connectivity PASS
+- OSV re-check: 0 known vulnerabilities across all 42 locked packages
+
+### Risks / Blockers
+- starlette 1.x is a major upgrade; runtime starlette surface is StaticFiles only and covered by tests. New StarletteDeprecationWarning (TestClient with httpx; install httpx2) is test-only but shows in diagnose output
+- Rollback: reinstall the previous requirements.lock (see git diff) into .venv and kickstart the three agents
+
+### Next Recommended Task
+Commit requirements.lock + the manifest test fix (nothing committed yet; both security passes are uncommitted on feat/watchlist-50-rotating-coverage), then delete .venv.py39.bak once stable
