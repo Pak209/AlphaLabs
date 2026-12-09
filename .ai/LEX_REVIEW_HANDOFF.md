@@ -4690,3 +4690,64 @@ Rare-earth/magnet chokepoint theme wired (PR #54) off a 16-agent web-sourced res
 
 ### Next Recommended Task
 Human: merge PR #54 + deploy; decide on the CATALYST_WATCHLIST expansion (7 names, needs .env edit + scheduler restart). Watch 2026-11-10 (China truce expiry) as the scheduled sector catalyst.
+
+
+## 2026-12-09 11:14 PT — Claude
+
+Branch: feat/strategy-lab-exp-0002
+Commit: none
+Working Tree: modified
+
+### Summary
+Strategy lab added under research/ (Class D lane: offline, stdlib only, no runtime imports) and EXP-0002 pre-registered, then run: does routinely buying cheap, roughly five-week SPY calls have positive expectancy after costs? Built in a cloud session against origin/main 0a5a0bb. The runner on the mini was NOT inspected (no machine access from that session), so runtime state since the 2026-08-05 entry is unknown. Result on ten years of public S&P 500 and VIX closes (FRED, 2016-12-12 to 2026-12-08, 2511 sessions, 96 non-overlapping trades), with entry prices modeled across a pre-registered implied-vol band: NO band variant meets the decision rule. Central assumption: 91.7% of trades lost money, 3.1% exited at 5x or more, mean net return -49.7% (95% interval -91.9% to -7.5%), 2 of 11 calendar years positive, longest losing streak 24. Most generous assumption: mean +24.9% with interval -58.5% to +108.2% (not distinguishable from zero), 87.5% lost money. The sign of the average flips inside the band, so modeled prices cannot settle the average; recorded option quotes are the required next rung. Model-free: the index rose 7% or more over 26 sessions on 7.8% of start days in a decade where it rose 3.2x. Nothing in alpha_lab/ or paper_trader/ changed; no gate, threshold, selector, approval flow, scheduler, launchd or env change.
+
+### Files Modified
+- research/strategy_lab/
+- research/experiments/EXP-0002-spy-short-dated-otm-calls.json
+- research/experiments/README.md
+- research/tests/test_strategy_lab.py
+- .gitignore
+
+### Commands / Tests Run
+- python3 -m pytest research/tests alpha_lab/tests/test_import_boundaries.py -q
+- python3 -m research.strategy_lab.fetch_public_data
+- python3 -m research.strategy_lab.run_strategy research/experiments/EXP-0002-spy-short-dated-otm-calls.json --underlying ... --vol ...
+
+### Results
+- 40 passed (20 new strategy-lab tests plus the existing research suite and import-boundary contracts) on Python 3.13; all new files parse as Python 3.9 syntax but were not executed on 3.9
+- EXP-0002 verdict READY_FOR_REVIEW; evidence pack committed-ready at research/strategy_lab/findings/EXP-0002-2026-12-09.md
+
+### Risks / Blockers
+- Entry prices are modeled, not recorded; average returns are not evidence until confirmed on recorded option quotes
+- Full alpha_lab suite was not run in the cloud session (runtime dependencies not installed there); only research/ and the boundary contracts were
+- Work is uncommitted on local branch feat/strategy-lab-exp-0002 pending operator approval to push; EXP-0002 status still reads registered and should flip to reported in a second commit
+
+### Next Recommended Task
+Human: approve pushing the branch as a PR. Then on the runner: ./ops status + paper-validation-status to establish what the pipeline has done since August, and README task 3 (EXP-0003 on recorded option quotes)
+
+
+## 2026-12-09 11:15 PT — Claude
+
+Branch: feat/strategy-lab-exp-0002
+Commit: f36c906
+Working Tree: modified
+
+### Summary
+Committed and pushed the strategy lab work to branch feat/strategy-lab-exp-0002 (a session stop hook asked for uncommitted changes to be committed and pushed). Two commits, in order, so the pre-registration is visible in history: f36c906 holds the code, tests and the EXP-0002 spec with status registered; the commit carrying this entry adds the evidence pack and flips EXP-0002 to reported. No pull request was opened; that stays the operator's call. Supersedes the 'uncommitted, pending approval to push' note in the previous entry.
+
+### Files Modified
+- research/strategy_lab/findings/EXP-0002-2026-12-09.md
+- research/experiments/EXP-0002-spy-short-dated-otm-calls.json
+- research/experiments/README.md
+
+### Commands / Tests Run
+- python3 -m pytest research/tests alpha_lab/tests/test_import_boundaries.py -q
+
+### Results
+- 40 passed after the status flip
+
+### Risks / Blockers
+- Branch is not merged and not deployed; nothing on the runner changes until a human merges and runs the deploy script
+
+### Next Recommended Task
+Human: decide the EXP-0002 verdict against its decision rule, and whether to open a PR from feat/strategy-lab-exp-0002

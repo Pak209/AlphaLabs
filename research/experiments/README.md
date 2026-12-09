@@ -14,7 +14,11 @@ Statuses: `registered → running → reported → promoted | rejected | closed`
 |---|---|---|---|---|
 | EXP-0000 | A | sample | Synthetic framework demonstration (fabricated data) | [spec](EXP-0000-synthetic-sample.json) |
 | EXP-0001 | A | registered | Does the 0.75 execution confidence bar sit on a real outcome step? | [spec](EXP-0001-confidence-threshold-step.json) |
-| EXP-0002 | D | registered | Does routinely buying cheap, roughly five-week SPY calls have positive expectancy after costs? | [spec](EXP-0002-spy-short-dated-otm-calls.json) |
+| EXP-0002 | D | reported | Does routinely buying cheap, roughly five-week SPY calls have positive expectancy after costs? | [spec](EXP-0002-spy-short-dated-otm-calls.json) |
+
+Status log: EXP-0002 registered in `f36c906`, run 2026-12-09, reported with the evidence pack
+at [`research/strategy_lab/findings/EXP-0002-2026-12-09.md`](../strategy_lab/findings/EXP-0002-2026-12-09.md);
+decision pending human review.
 
 Experiment classes (see `docs/RESEARCH_WORKFLOW.md` §4):
 

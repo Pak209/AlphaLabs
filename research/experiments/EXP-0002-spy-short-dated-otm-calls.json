@@ -2,7 +2,7 @@
   "id": "EXP-0002",
   "title": "Does routinely buying cheap, roughly five-week SPY calls have positive expectancy after costs?",
   "class": "D",
-  "status": "registered",
+  "status": "reported",
   "owner": "Pak",
   "registered_at": "2026-12-09",
   "runner": "research.strategy_lab.run_strategy",
