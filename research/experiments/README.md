@@ -14,6 +14,7 @@ Statuses: `registered → running → reported → promoted | rejected | closed`
 |---|---|---|---|---|
 | EXP-0000 | A | sample | Synthetic framework demonstration (fabricated data) | [spec](EXP-0000-synthetic-sample.json) |
 | EXP-0001 | A | registered | Does the 0.75 execution confidence bar sit on a real outcome step? | [spec](EXP-0001-confidence-threshold-step.json) |
+| EXP-0002 | D | registered | Does routinely buying cheap, roughly five-week SPY calls have positive expectancy after costs? | [spec](EXP-0002-spy-short-dated-otm-calls.json) |
 
 Experiment classes (see `docs/RESEARCH_WORKFLOW.md` §4):
 
@@ -21,3 +22,7 @@ Experiment classes (see `docs/RESEARCH_WORKFLOW.md` §4):
 - **B** — scoring-model change (weights, sub-signal formulas; replayable offline)
 - **C** — new signal / feature / data source (needs a shadow phase; no historical inputs)
 - **D** — new idea generator or strategy (full promotion ladder including paper stage)
+
+Class D strategy backtests carry a `strategy` block and a `runner` field, and run
+through `research.strategy_lab.run_strategy` instead of `research.run_experiment`
+(see `research/strategy_lab/README.md`).

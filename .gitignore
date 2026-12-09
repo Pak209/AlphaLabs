@@ -34,3 +34,5 @@ scripts/server.conf
 .ngrok2/
 ngrok.yml
 .DS_Store
+# Strategy lab: downloaded public market data (re-fetchable; not committed)
+research/strategy_lab/market_cache/

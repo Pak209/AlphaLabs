@@ -1,0 +1,60 @@
+{
+  "id": "EXP-0002",
+  "title": "Does routinely buying cheap, roughly five-week SPY calls have positive expectancy after costs?",
+  "class": "D",
+  "status": "registered",
+  "owner": "Pak",
+  "registered_at": "2026-12-09",
+  "runner": "research.strategy_lab.run_strategy",
+  "hypothesis": "Buying one out-of-the-money SPY call priced near $1.00 (in today's SPY dollars) with about 26 trading days to expiry, on a fixed schedule and held to expiry, has a mean net return per trade above zero after spread and fees. Primary metric: mean net return per trade on non-overlapping entries. Expected direction if the claim is true: positive, with the 95% interval excluding zero.",
+  "rationale": "A discretionary trader described this structure as one where a $1 option can become $500 to $1,000. That describes the best outcomes, not the average one. Before any option-buying strategy is considered for the shadow lane, the unconditional structure needs a base rate: how often it pays, how large the misses are, and what the whole sequence returns. This is the baseline any future signal-driven variant has to beat.",
+  "leakage_checklist": {
+    "inputs_available_at_decision_time": true,
+    "labels_are_strictly_forward": true,
+    "no_survivorship_filter_in_population": true,
+    "legacy_rows_excluded_from_distributions": true
+  },
+  "population": {
+    "table": "strategy_backtest",
+    "note": "Every scheduled entry in the data window is in the population. No entry is filtered by its outcome. The underlying is the S&P 500 index scaled by 0.1 as a stand-in for SPY."
+  },
+  "variable": { "key": "net_multiple" },
+  "label": { "key": "net_return", "hit_key": "made_money" },
+  "analyses": [ { "type": "strategy_backtest" } ],
+  "strategy": {
+    "kind": "long_call",
+    "base": {
+      "dte_trading_days": 26,
+      "entry_every_n_days": 1,
+      "price_scale": 0.1,
+      "strike_step": 1.0,
+      "half_spread_pct": 0.02,
+      "fee_per_contract": 0.65,
+      "carry": 0.02,
+      "rate": 0.03
+    },
+    "primary": "one_dollar_iv075",
+    "decision_band": ["one_dollar_iv065", "one_dollar_iv075", "one_dollar_iv085", "one_dollar_iv100"],
+    "variants": [
+      { "name": "one_dollar_iv065", "target_premium_ref_dollars": 1.0, "iv_multiplier": 0.65 },
+      { "name": "one_dollar_iv075", "target_premium_ref_dollars": 1.0, "iv_multiplier": 0.75 },
+      { "name": "one_dollar_iv085", "target_premium_ref_dollars": 1.0, "iv_multiplier": 0.85 },
+      { "name": "one_dollar_iv100", "target_premium_ref_dollars": 1.0, "iv_multiplier": 1.0 },
+      { "name": "one_dollar_iv075_take_5x", "target_premium_ref_dollars": 1.0, "iv_multiplier": 0.75, "profit_target_multiple": 5.0 },
+      { "name": "two_dollar_iv075", "target_premium_ref_dollars": 2.0, "iv_multiplier": 0.75 },
+      { "name": "five_dollar_iv080", "target_premium_ref_dollars": 5.0, "iv_multiplier": 0.8 },
+      { "name": "delta30_iv085", "target_delta": 0.3, "iv_multiplier": 0.85 },
+      { "name": "at_the_money_iv090", "otm_pct": 0.0, "iv_multiplier": 0.9 }
+    ]
+  },
+  "sample_gates": {
+    "min_nonoverlapping_trades": 60,
+    "min_calendar_years": 5
+  },
+  "decision_rule": "Advance toward a shadow stage (P2) only if, for EVERY variant in strategy.decision_band, the 95% interval of mean net return per trade on non-overlapping entries has a lower bound above zero AND at least 60% of calendar years are positive. Because entry prices are modeled, a pass additionally requires the same result on recorded option quotes before any shadow work. If the interval includes zero or is negative for any band variant, the unconditional structure is rejected as a strategy and kept only as the baseline for signal-driven variants. Variants outside the decision band are exploratory and can only motivate new pre-registered experiments.",
+  "guardrails": [
+    "No change to any runtime code, gate, threshold, approval flow, or the options selector follows from this experiment by itself",
+    "Results on modeled prices are never quoted as realized performance"
+  ],
+  "never_loosen_ack": "This experiment does not propose changing any control on the CALIBRATION_PLAN never-loosen list. Option orders keep requiring human approval regardless of the result."
+}
