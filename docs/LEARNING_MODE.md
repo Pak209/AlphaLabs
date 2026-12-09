@@ -85,14 +85,14 @@ a number falls back to the default shown here.
 - Orders go only to the Alpaca paper endpoint. The client refuses any other
   host. There is no live-trading code path.
 - An idea a reviewer rejected, or let expire, never executes. An idea with a
-  refusal on its record keeps waiting for a human even if it is later put back
-  up for review.
+  refusal on its record needs a fresh human approval even if it is later put
+  back up for review.
 - The daily drawdown stop (3%; 2% for crypto), the per-trade size cap, the
   open-position cap and the daily order cap all bind.
 - Ideas with no direction (neutral) are not traded.
 - A `learning` block that is missing, misspelled or empty fails closed: the
   decision engine raises a config error instead of trading under the standing
-  limits.
+  limits. Each learning block must state its own `max_position_size_usd`.
 
 ## Turning it on (operator steps on the Mac mini)
 
@@ -123,6 +123,10 @@ Any value other than `on` holds the part back, so a typo switches it off.
   by hand, an entry that never filled, an expired contract) are marked
   `unreconciled` on the first armed exit pass. They keep no result and are
   left out of every profit figure.
+- The database gains one table, `exit_orders`, created automatically when the
+  services start. Nothing existing is altered. The `training_rows` view is
+  rebuilt at startup as always; it now shows no result for `unreconciled`
+  rows.
 
 ## Turning it off
 
@@ -144,12 +148,18 @@ first if `wind_down` is skipped.
 - A trade row is settled only when the closing order is known to have filled,
   at the fill price. Entry price, size and direction come from the broker's
   position.
-- A closing order that has not filled yet is recorded against the row. The
-  position is left alone until that order fills or ends, and the row is
-  settled on the pass after it fills.
+- Closing orders are recorded in the `exit_orders` table, apart from the
+  `orders` table that the daily activity, paper validation and production
+  audit reports read as entry orders.
+- A closing order that has not filled yet is left to work. The position is
+  not closed a second time, and the row is settled on the pass after the
+  order fills. An order still unfilled after an hour raises an alert.
 - A close that fails (refused, cancelled, or an error from the broker) is
   recorded in the run, counted as a failure, and raises an "Exit FAILED"
-  alert. It is tried again on the next pass.
+  alert. It is tried again on the next pass. If part of a closing order
+  filled before it ended, that part is included when the rest is closed.
+- A row is marked `unreconciled` only when the broker has held no such
+  position for 30 minutes and the row's entry order is no longer working.
 
 ## Reading the results
 
@@ -175,6 +185,12 @@ overstate real ones: paper fills ignore market impact and are generous on
 wide option spreads. Treat "ahead so far" as a reason to keep measuring a
 group, not as proof.
 
+The report also says how many paper trades ended without a usable result
+(`unreconciled` rows) and how many of those are option contracts. Such a
+contract has most likely expired worthless, so the option figures are too
+favourable by about that many total losses. Keeping the exits running until
+the book is flat (`wind_down`) is what keeps this number at zero.
+
 ## Changes that apply with the switch off
 
 These were defects that would have blocked or mis-recorded trades once the
@@ -194,6 +210,10 @@ gates opened. Each one either tightens a rule or corrects a record.
    kind. A failed audit write raises an alert.
 5. A rejected or expired idea is refused whatever kind of idea it is. Before,
    a plain equity idea with a rejection on file could still be placed by hand.
+   An idea with a past refusal that is put back up for review (regenerating
+   its explanation does this) now needs a fresh approval before it can trade.
+   Before, with `ALPHALAB_REQUIRE_PAPER_APPROVAL=false`, its equity order went
+   through.
 6. With `ALPHALAB_EXIT_MANAGEMENT=on`, the exit pass now also judges short
    positions, settles rows only on a real fill as described above, marks
    unmatched rows `unreconciled`, and needs the real paper account for an

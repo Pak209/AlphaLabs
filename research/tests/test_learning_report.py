@@ -178,6 +178,7 @@ def test_unreconciled_rows_carry_no_result_and_are_left_out(db):
     with connect(db) as conn:
         insert_trade(conn, entry=100.0, exit_price=104.0)
         insert_trade(conn, ticker="AMD", status="unreconciled")
+        insert_trade(conn, ticker="NVDA270115C00180000", asset_type="option", status="unreconciled")
         conn.execute("UPDATE trades SET realized_pl = NULL WHERE status = 'unreconciled'")
         conn.commit()
 
@@ -185,6 +186,9 @@ def test_unreconciled_rows_carry_no_result_and_are_left_out(db):
 
     assert report["dataset"]["closed_trades"] == 1
     assert report["dataset"]["open_trades"] == 0
-    assert report["dataset"]["left_out_no_result"] == 1
+    assert report["dataset"]["left_out_no_result"] == 2
+    assert report["dataset"]["left_out_options"] == 1
     assert report["overall"]["total_pl"] == pytest.approx(20.0)
-    assert "1 more paper trade(s) ended without a usable result" in report["markdown"]
+    assert "2 more paper trade(s) ended without a usable result" in report["markdown"]
+    assert "Option contracts among them: 1." in report["markdown"]
+    assert "too favourable" in report["markdown"]

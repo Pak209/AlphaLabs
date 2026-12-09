@@ -1030,14 +1030,58 @@ class AlphaLabRepository:
         ).fetchall()
         return [dict(row) for row in rows]
 
-    def exit_order_id_for_trade(self, trade_id: int) -> str | None:
-        """The most recent closing order recorded for a trade, if any."""
-        row = self.conn.execute(
-            "SELECT alpaca_order_id FROM orders WHERE trade_id = ? AND status = 'exit_submitted' "
-            "ORDER BY id DESC LIMIT 1",
+    def record_exit_order(
+        self,
+        trade_id: int | None,
+        symbol: str,
+        alpaca_order_id: str,
+        *,
+        side: str = "",
+        verdict: str = "",
+        state: str = "working",
+        filled_qty: float | None = None,
+        filled_avg_price: float | None = None,
+    ) -> int:
+        """Record a closing order the exit pass sent (trade_id None: a position with no trade row)."""
+        cur = self.conn.execute(
+            """
+            INSERT INTO exit_orders
+              (trade_id, symbol, alpaca_order_id, side, verdict, state, filled_qty, filled_avg_price, resolved_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, CASE WHEN ? = 'working' THEN NULL ELSE CURRENT_TIMESTAMP END)
+            """,
+            (trade_id, symbol, str(alpaca_order_id), side, verdict, state, filled_qty, filled_avg_price, state),
+        )
+        self.conn.commit()
+        return int(cur.lastrowid)
+
+    def list_working_exit_orders(self) -> list[dict[str, Any]]:
+        """Closing orders not yet known to have filled or ended, oldest first."""
+        rows = self.conn.execute("SELECT * FROM exit_orders WHERE state = 'working' ORDER BY id").fetchall()
+        return [dict(row) for row in rows]
+
+    def resolve_exit_order(
+        self,
+        exit_order_id: int,
+        state: str,
+        filled_qty: float | None = None,
+        filled_avg_price: float | None = None,
+    ) -> None:
+        self.conn.execute(
+            "UPDATE exit_orders SET state = ?, filled_qty = ?, filled_avg_price = ?, "
+            "resolved_at = CURRENT_TIMESTAMP WHERE id = ?",
+            (state, filled_qty, filled_avg_price, exit_order_id),
+        )
+        self.conn.commit()
+
+    def partial_exit_fills(self, trade_id: int) -> list[tuple[float, float]]:
+        """(quantity, price) for each part of a trade already sold by a closing
+        order that then ended without filling in full."""
+        rows = self.conn.execute(
+            "SELECT filled_qty, filled_avg_price FROM exit_orders "
+            "WHERE trade_id = ? AND state = 'ended' AND filled_qty > 0 AND filled_avg_price > 0 ORDER BY id",
             (trade_id,),
-        ).fetchone()
-        return str(row["alpaca_order_id"]) if row and row["alpaca_order_id"] else None
+        ).fetchall()
+        return [(float(row["filled_qty"]), float(row["filled_avg_price"])) for row in rows]
 
     def mark_trade_unreconciled(self, trade_id: int) -> None:
         """Retire an open trade row that no broker position stands behind.

@@ -263,6 +263,17 @@ def test_a_damaged_learning_block_never_falls_back_to_standing_limits(tmp_path, 
         load_config(path, profile=profile)
 
 
+@pytest.mark.parametrize("profile,block", [("learning", "risk"), ("learning_option", "option_risk"),
+                                           ("learning_crypto", "crypto_risk")])
+def test_every_learning_block_must_state_its_own_size_cap(tmp_path, profile, block):
+    data = json.loads(Path(CONFIG).read_text())
+    data["learning"][block]["max_position_size"] = data["learning"][block].pop("max_position_size_usd")
+    path = tmp_path / "misspelled.json"
+    path.write_text(json.dumps(data))
+    with pytest.raises(ConfigError, match=f"'learning.{block}' must set max_position_size_usd"):
+        load_config(path, profile=profile)
+
+
 # ─── the alpha gate becomes advisory, and only that ──────────────────────────
 
 def test_switch_off_low_composite_is_still_blocked(tmp_path, monkeypatch):
@@ -355,25 +366,34 @@ def test_reviewer_refused_idea_never_executes(tmp_path, monkeypatch, on, decisio
     assert result["first_failed_gate"] == "human_approval"
 
 
-def test_refused_idea_put_back_up_for_review_still_waits_for_a_human(tmp_path, monkeypatch):
-    """Regenerating an explanation resets a rejected idea to needs_review.
-    Learning mode skips the approval tap, but never for an idea with a refusal
-    on its record."""
-    lab, broker = learning_lab(tmp_path, monkeypatch)
-    force_alpha(lab, monkeypatch, tier="watchlist", composite=55.0)
+@pytest.mark.parametrize("on", [True, False])
+@pytest.mark.parametrize("decision", ["rejected", "expired"])
+def test_refused_idea_put_back_up_for_review_still_waits_for_a_human(tmp_path, monkeypatch, on, decision):
+    """Regenerating an explanation resets a refused idea to needs_review. With
+    paper approval not required (the runner's setting) that used to let the
+    equity order through. A refusal on record now always needs a fresh approval."""
+    from alpha_lab import service as service_module
+
+    real_explanation = service_module.build_trade_explanation
+    monkeypatch.setattr(service_module, "build_trade_explanation",
+                        lambda idea, context: {**real_explanation(idea, context), "analyst_assisted": True})
+    lab, broker = learning_lab(tmp_path, monkeypatch, on=on)
+    monkeypatch.setenv("ALPHALAB_REQUIRE_PAPER_APPROVAL", "false")
     monkeypatch.setattr(lab, "_select_option_contract", lambda idea, **kw: contract())
+    force_alpha(lab, monkeypatch, tier="tradeable", composite=74.0)
     idea = lab.create_idea(idea_payload())
-    with connect(lab.db_path) as conn:
-        AlphaLabRepository(conn).queue_idea_for_review(idea["id"])
-    lab.reject_idea_for_execution(idea["id"], "no")
-    with connect(lab.db_path) as conn:      # what create_trade_explanation does on regenerate
-        conn.execute("UPDATE approval_queue SET status = 'needs_review', reviewer_note = '', reviewed_at = NULL "
-                     "WHERE idea_id = ?", (idea["id"],))
-        conn.commit()
+    (lab.reject_idea_for_execution if decision == "rejected" else lab.expire_idea)(idea["id"], "no")
 
-    result = lab.place_trade(idea["id"], dry_run=False, as_option=True)
+    assert lab.place_trade(idea["id"], dry_run=False)["action"] == f"approval_{decision}"
+    lab.regenerate_trade_explanation(idea["id"])                 # back to needs_review
+    second = lab.place_trade(idea["id"], dry_run=False)
 
-    assert result["action"] == "needs_human_approval" and broker.orders == []
+    assert second["action"] == "needs_human_approval" and broker.orders == []
+    assert "turned down by a reviewer before" in second["reasons"][0]
+
+    lab.approve_idea_for_execution(idea["id"], "second look: fine")
+    third = lab.place_trade(idea["id"], dry_run=False)
+    assert third["accepted"] is True and broker.orders[0]["symbol"] == "NVDA"
 
 
 def test_option_order_needs_no_approval_tap_when_on(tmp_path, monkeypatch):
@@ -762,6 +782,13 @@ class OrderBroker(ExitBroker):
                      filled_qty=str(abs(float(position["qty"]))))
         self.positions.remove(position)
 
+    def fill_part_then_cancel(self, order_id, qty, price):
+        """Part of the closing order fills, then the rest is cancelled."""
+        order = self.orders[order_id]
+        position = next(p for p in self.positions if p["symbol"] == order["symbol"])
+        order.update(status="canceled", filled_avg_price=str(price), filled_qty=str(qty))
+        position["qty"] = float(position["qty"]) - qty
+
 
 def pos(symbol, entry, current, qty=10.0):
     return {"symbol": symbol, "avg_entry_price": entry, "current_price": current,
@@ -791,6 +818,18 @@ def trade_row(lab, trade_id):
 def alert_titles(lab):
     with connect(lab.db_path) as conn:
         return [row["title"] for row in conn.execute("SELECT title FROM alerts ORDER BY id")]
+
+
+def exit_orders(lab):
+    with connect(lab.db_path) as conn:
+        return [dict(row) for row in conn.execute("SELECT * FROM exit_orders ORDER BY id")]
+
+
+def age_exit_orders(lab, minutes):
+    stamp = (datetime.now(timezone.utc) - timedelta(minutes=minutes)).strftime("%Y-%m-%d %H:%M:%S")
+    with connect(lab.db_path) as conn:
+        conn.execute("UPDATE exit_orders SET created_at = ?", (stamp,))
+        conn.commit()
 
 
 def exit_setup(tmp_path, monkeypatch, positions, *, on=True, armed=True, market_open=True, broker=None):
@@ -1066,6 +1105,133 @@ def test_a_refused_close_is_tried_again_on_the_next_pass(tmp_path, monkeypatch):
     assert row["status"] == "closed" and row["realized_pl"] == pytest.approx(-30.0)
 
 
+@pytest.mark.parametrize("symbol_kind,qty,entry,mark,fill,expected", [
+    ("short", -5.0, 100.0, 91.0, 90.5, 47.5),        # (100 - 90.5) * 5
+    ("option", 2, 4.0, 8.4, 8.2, 840.0),             # (8.2 - 4.0) * 2 contracts * 100
+])
+@pytest.mark.parametrize("late", [False, True])
+def test_shorts_and_options_settle_at_the_real_fill_now_or_on_a_later_pass(
+        tmp_path, monkeypatch, symbol_kind, qty, entry, mark, fill, expected, late):
+    symbol = "TSLA" if symbol_kind == "short" else far_expiry(30)
+    broker = OrderBroker([pos(symbol, entry, mark, qty=qty)],
+                         status="accepted" if late else "filled", fill=fill)
+    lab, _ = exit_setup(tmp_path, monkeypatch, [], broker=broker)
+    trade_id = open_trade(lab, symbol, side="sell" if symbol_kind == "short" else "buy",
+                          quantity=abs(qty), notional=500.0, entry=entry,
+                          asset_type="equity" if symbol_kind == "short" else "option",
+                          contracts=abs(qty) if symbol_kind == "option" else None)
+
+    lab.manage_exits()
+    if late:
+        assert trade_row(lab, trade_id)["status"] == "paper_open"
+        broker.fill_order("order-1", fill)
+        lab.manage_exits()
+
+    row = trade_row(lab, trade_id)
+    assert row["status"] == "closed" and row["exit_price"] == fill
+    assert row["realized_pl"] == pytest.approx(expected)
+    assert [e["state"] for e in exit_orders(lab)] == ["filled"]
+
+
+def test_closing_orders_are_kept_out_of_the_orders_table(tmp_path, monkeypatch):
+    """Three existing reports read every row in "orders" as an entry order."""
+    broker = SimulatedPaperBroker(price=100.0, close_price=94.0)
+    lab, _ = learning_lab(tmp_path, monkeypatch, broker=broker)
+    monkeypatch.setenv("ALPHALAB_LEARNING_OPTIONS", "off")
+    monkeypatch.setattr(lab, "_equity_market_open", lambda: True)
+    force_alpha(lab, monkeypatch, tier="watchlist", composite=55.0)
+    placed = lab.place_trade(lab.create_idea(idea_payload())["id"], dry_run=False)
+    broker._positions["NVDA"].update(current_price="95.0", qty="5.0")
+
+    lab.manage_exits()
+
+    with connect(lab.db_path) as conn:
+        orders = [dict(row) for row in conn.execute("SELECT trade_id, side, status FROM orders")]
+    assert orders == [{"trade_id": placed["trade_id"], "side": "buy", "status": "submitted"}]
+    recorded = exit_orders(lab)
+    assert len(recorded) == 1 and recorded[0]["trade_id"] == placed["trade_id"]
+    assert recorded[0]["state"] == "filled" and recorded[0]["verdict"] == "stop_loss"
+
+
+def test_a_position_with_no_trade_row_is_not_closed_again_while_its_order_works(tmp_path, monkeypatch):
+    broker = OrderBroker([pos("NVDA", 100.0, 95.0, qty=5.0)], status="accepted")
+    lab, _ = exit_setup(tmp_path, monkeypatch, [], broker=broker)
+
+    for _ in range(3):
+        lab.manage_exits()
+
+    assert broker.closed == ["NVDA"]
+    assert not any(title.startswith("Exit FAILED") for title in alert_titles(lab))
+
+
+def test_a_close_that_fills_in_two_pieces_is_booked_for_all_of_it(tmp_path, monkeypatch):
+    broker = OrderBroker([pos("NVDA", 100.0, 95.0, qty=5.0)], status="accepted")
+    lab, _ = exit_setup(tmp_path, monkeypatch, [], broker=broker)
+    trade_id = open_trade(lab, "NVDA", notional=500.0)
+    lab.manage_exits()                                   # closing order sent, still working
+
+    broker.fill_part_then_cancel("order-1", qty=2.0, price=94.0)     # 2 shares sold, 3 left
+    broker.status, broker.fill = "filled", 93.0
+    lab.manage_exits()                                   # the rest is closed at 93
+
+    row = trade_row(lab, trade_id)
+    assert row["status"] == "closed"
+    assert row["exit_price"] == pytest.approx(93.4)                  # (2 * 94 + 3 * 93) / 5
+    assert row["realized_pl"] == pytest.approx((93.4 - 100.0) * 5)   # all five shares, not just three
+    assert [(e["state"], e["filled_qty"]) for e in exit_orders(lab)] == [("ended", 2.0), ("filled", 3.0)]
+
+
+def test_late_fill_against_a_stale_position_list_is_not_closed_twice(tmp_path, monkeypatch):
+    broker = OrderBroker([pos("NVDA", 100.0, 95.0, qty=5.0)], status="accepted")
+    lab, _ = exit_setup(tmp_path, monkeypatch, [], broker=broker)
+    trade_id = open_trade(lab, "NVDA", notional=500.0)
+    lab.manage_exits()
+
+    broker.fill_order("order-1", 94.5)
+    broker.positions.append(pos("NVDA", 100.0, 95.0, qty=5.0))      # the list was read before the fill
+    result = lab.manage_exits()
+
+    assert broker.closed == ["NVDA"]                                 # no second close
+    assert [c["verdict"] for c in result["closed"]] == ["earlier_exit_filled"]
+    assert trade_row(lab, trade_id)["realized_pl"] == pytest.approx(-27.5)
+    assert not any(title.startswith("Exit FAILED") for title in alert_titles(lab))
+
+
+def test_a_closing_order_stuck_for_over_an_hour_raises_an_alert(tmp_path, monkeypatch):
+    broker = OrderBroker([pos("NVDA", 100.0, 60.0, qty=5.0)], status="accepted")
+    lab, _ = exit_setup(tmp_path, monkeypatch, [], broker=broker)
+    open_trade(lab, "NVDA", notional=500.0)
+    lab.manage_exits()
+    assert not any("still not filled" in title for title in alert_titles(lab))
+
+    age_exit_orders(lab, minutes=90)
+    lab.manage_exits()
+
+    assert broker.closed == ["NVDA"]                                 # still not closed twice
+    assert "Closing order still not filled: NVDA" in alert_titles(lab)
+
+
+def test_an_unreadable_closing_order_is_given_up_on_after_an_hour(tmp_path, monkeypatch):
+    broker = OrderBroker([pos("NVDA", 100.0, 60.0, qty=5.0)], status="accepted")
+    lab, _ = exit_setup(tmp_path, monkeypatch, [], broker=broker)
+    open_trade(lab, "NVDA", notional=500.0)
+    lab.manage_exits()
+
+    def unreadable(order_id):
+        raise RuntimeError("404 order not found")
+
+    monkeypatch.setattr(broker, "get_order", unreadable)
+    lab.manage_exits()
+    assert broker.closed == ["NVDA"]                                 # within the hour: keep waiting
+
+    age_exit_orders(lab, minutes=90)
+    lab.manage_exits()
+
+    assert broker.closed == ["NVDA", "NVDA"]                         # judged again, close re-sent
+    assert any(title.startswith("Exit FAILED: NVDA") for title in alert_titles(lab))
+    assert exit_orders(lab)[0]["state"] == "ended"
+
+
 # ─── rows the broker no longer stands behind ─────────────────────────────────
 
 def test_a_leftover_row_lends_neither_its_age_nor_its_price_to_a_new_position(tmp_path, monkeypatch):
@@ -1093,6 +1259,36 @@ def test_a_row_with_no_position_is_retired_only_after_the_grace_period(tmp_path,
     assert trade_row(lab, long_gone)["status"] == "unreconciled"
     assert trade_row(lab, just_placed)["status"] == "paper_open"
     assert "1 trade row(s) marked unreconciled" in lab.list_scanner_runs()[0]["payload"]["note"]
+
+
+def test_a_row_is_kept_while_its_entry_order_may_still_fill(tmp_path, monkeypatch):
+    broker = OrderBroker([], status="accepted")
+    lab, _ = exit_setup(tmp_path, monkeypatch, [], broker=broker)
+    trade_id = open_trade(lab, "AMD", notional=500.0, days_ago=0.1)      # 2.4 hours, past the grace period
+    broker.orders["entry-1"] = {"id": "entry-1", "symbol": "AMD", "status": "accepted"}
+    with connect(lab.db_path) as conn:
+        AlphaLabRepository(conn).create_order({
+            "trade_id": trade_id, "alpaca_order_id": "entry-1", "ticker": "AMD", "side": "buy",
+            "payload": {}, "response": {}, "status": "submitted", "dry_run": False})
+
+    assert lab.manage_exits()["unreconciled"] == 0
+    assert trade_row(lab, trade_id)["status"] == "paper_open"
+
+    broker.orders["entry-1"]["status"] = "canceled"                      # it will never fill
+    assert lab.manage_exits()["unreconciled"] == 1
+    assert trade_row(lab, trade_id)["status"] == "unreconciled"
+
+
+def test_retired_rows_show_no_result_in_the_training_view(tmp_path, monkeypatch):
+    lab, _ = exit_setup(tmp_path, monkeypatch, [])
+    trade_id = open_trade(lab, "AMD", notional=500.0, days_ago=2)
+    lab.manage_exits()
+
+    with connect(lab.db_path) as conn:
+        row = dict(conn.execute(
+            "SELECT trade_status, realized_return, holding_period_hours FROM training_rows WHERE trade_id = ?",
+            (trade_id,)).fetchone())
+    assert row == {"trade_status": "unreconciled", "realized_return": None, "holding_period_hours": None}
 
 
 def test_many_newer_rows_do_not_hide_the_open_one(tmp_path, monkeypatch):
@@ -1139,6 +1335,21 @@ def test_bad_numbers_in_the_learning_block_do_not_stop_the_exit_pass(tmp_path, m
     assert cfg["options"]["stop_loss_pct"] == 0.5 and cfg["options"]["close_at_dte"] == 2
     assert cfg["options"]["max_holding_days"] == 7 and cfg["max_holding_days"] == 7
     assert cfg["radar"]["min_confidence"] == 0.6
+
+    for styles in (True, 5, "atm", {"name": "x"}):                # not a list: use the default styles
+        data["learning"]["options"]["styles"] = styles
+        path.write_text(json.dumps(data))
+        assert learning.settings(path)["options"]["styles"] == learning.DEFAULTS["options"]["styles"]
+    data["learning"]["options"].update(
+        stop_loss_pct=0, take_profit_pct=0,                       # 0 would close everything at once
+        styles=[{"name": "far", "min_dte": 1e400, "max_dte": True, "otm_pct": float("nan")}])
+    path.write_text(json.dumps(data))
+    cfg = learning.settings(path)
+    assert cfg["options"]["stop_loss_pct"] == 0.5 and cfg["options"]["take_profit_pct"] == 1.0
+    assert cfg["options"]["styles"] == [{"name": "far", "min_dte": 7, "max_dte": 14, "otm_pct": 0.0}]
+    data["learning"]["options"]["styles"] = learning.DEFAULTS["options"]["styles"]
+    data["learning"]["options"].update(stop_loss_pct=None)
+    path.write_text(json.dumps(data))
 
     symbol = far_expiry(30)
     broker = ExitBroker([pos(symbol, 4.0, 1.0, qty=1), pos("NVDA", 100.0, 95.0, qty=5.0)])

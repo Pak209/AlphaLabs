@@ -237,6 +237,7 @@ SELECT
   t.institutional_bias     AS institutional_bias,
   t.exit_price             AS exit_price,
   CASE
+    WHEN t.status = 'unreconciled' THEN NULL   -- retired with no known result
     WHEN t.entry_price IS NOT NULL AND t.entry_price != 0 AND t.exit_price IS NOT NULL
       THEN ((t.exit_price - t.entry_price) / t.entry_price) * CASE WHEN t.side = 'sell' THEN -100 ELSE 100 END
     WHEN t.notional IS NOT NULL AND t.notional != 0
@@ -244,6 +245,7 @@ SELECT
     ELSE NULL
   END                      AS realized_return,
   CASE
+    WHEN t.status = 'unreconciled' THEN NULL
     WHEN t.opened_at IS NOT NULL AND t.closed_at IS NOT NULL
       THEN ROUND((julianday(t.closed_at) - julianday(t.opened_at)) * 24, 2)
     ELSE NULL
@@ -408,6 +410,24 @@ CREATE TABLE IF NOT EXISTS orders (
   status TEXT NOT NULL,
   dry_run INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Closing orders the exit pass sends. Kept apart from "orders", which the
+-- daily activity, paper validation and production audit reports read as
+-- entry orders. state: working (may still fill), filled, ended (cancelled,
+-- expired or refused; filled_qty holds any part that did fill).
+CREATE TABLE IF NOT EXISTS exit_orders (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  trade_id INTEGER REFERENCES trades(id) ON DELETE SET NULL,
+  symbol TEXT NOT NULL,
+  alpaca_order_id TEXT NOT NULL,
+  side TEXT NOT NULL DEFAULT '',
+  verdict TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL DEFAULT 'working',
+  filled_qty REAL,
+  filled_avg_price REAL,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  resolved_at TEXT
 );
 
 CREATE TABLE IF NOT EXISTS positions (

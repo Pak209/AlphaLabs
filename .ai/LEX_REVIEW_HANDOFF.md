@@ -4804,3 +4804,42 @@ Learning mode added on branch feat/learning-mode (NOT merged, NOT deployed, .env
 
 ### Next Recommended Task
 Human: review and merge feat/learning-mode, add ALPHALAB_LEARNING_MODE=on to .env, run ./scripts/deploy_mini.sh, confirm with ./ops safety-status. After ~30 closed trades per group, read python -m research.learning_report.
+
+
+## 2026-12-09 12:50 PT — Claude
+
+Branch: feat/learning-mode
+Commit: none
+Working Tree: modified
+
+### Summary
+Learning mode follow-up after a second independent review of commit 54ae607. Closing orders now live in their own exit_orders table instead of the orders table, so the daily activity, paper validation and production audit reports no longer read them as entry orders. An idea with a reviewer refusal on record needs a fresh human approval in every mode, including when ALPHALAB_REQUIRE_PAPER_APPROVAL=false. Exit reconciliation hardened: a row is not retired while its entry order is still working, a closing order unfilled or unreadable for an hour raises an alert, partial closing fills are booked, and positions without a trade row are tracked too. Learning config blocks must set max_position_size_usd; learning numbers are validated. Database change (additive): new exit_orders table created at startup; training_rows view now shows no result for unreconciled rows. No runtime, scheduler, launchd or env change was made; nothing is deployed.
+
+### Files Modified
+- alpha_lab/database.py
+- alpha_lab/repository.py
+- alpha_lab/service.py
+- alpha_lab/learning.py
+- paper_trader/config.py
+- research/learning_report.py
+- alpha_lab/tests/test_learning_mode.py
+- research/tests/test_learning_report.py
+- docs/LEARNING_MODE.md
+- .ai/LEX_REVIEW_HANDOFF.md
+
+### Commands / Tests Run
+- python3 -m pytest alpha_lab/tests paper_trader/tests research/tests -q (Python 3.13 container)
+- py39 venv: python -m pytest alpha_lab/tests paper_trader/tests research/tests -q (Python 3.9.25)
+- zsh -n ops
+
+### Results
+- Python 3.9: 816 passed, 3 skipped. Python 3.13: 815 passed, 3 skipped, 1 failed (test_route_manifest_is_frozen, a FastAPI-version difference that predates this branch and passes on 3.9).
+- Second review pass confirmed 15 of the 17 first-pass findings fixed; its nine new findings and the remaining gaps are addressed in this change.
+
+### Risks / Blockers
+- Exits and paired option orders are tested against simulated brokers only; behaviour against the real Alpaca paper API (order states, partial fills, the data-host price endpoint) is unverified until a first supervised run.
+- The Current State Summary says the scheduler was armed for paper on 2026-07-02. If that still holds, deploying this branch with ALPHALAB_LEARNING_MODE=on starts wide paper trading at once, and the first armed exit pass will close positions past the time limit and mark stale open rows unreconciled. Mac mini state was not re-verified in this session.
+- Branches feat/strategy-lab-exp-0002 and feat/learning-mode are pushed but unmerged; no pull request is open.
+
+### Next Recommended Task
+Human: review and merge feat/learning-mode, then on the Mac mini set ALPHALAB_LEARNING_MODE=on in the env file, run ./scripts/deploy_mini.sh, and confirm with ./ops safety-status. Watch the first session, then read python -m research.learning_report after about a week.

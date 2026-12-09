@@ -218,11 +218,17 @@ def count_left_out(conn) -> int:
     exit price. Their outcome is unknown, so they are counted here and kept
     out of every figure below.
     """
+    return _left_out(conn)[0]
+
+
+def _left_out(conn) -> tuple[int, int]:
+    """(all result-less paper trades, how many of them are option contracts)."""
     row = conn.execute(
-        "SELECT COUNT(*) AS c FROM trades WHERE dry_run = 0 AND (status = 'unreconciled' OR "
+        "SELECT COUNT(*) AS c, COALESCE(SUM(asset_type = 'option'), 0) AS options FROM trades "
+        "WHERE dry_run = 0 AND (status = 'unreconciled' OR "
         "(status = 'closed' AND (entry_price IS NULL OR entry_price <= 0 OR exit_price IS NULL)))"
     ).fetchone()
-    return int(row["c"] or 0)
+    return int(row["c"] or 0), int(row["options"] or 0)
 
 
 def build_report(conn, since: str | None = None) -> dict[str, Any]:
@@ -234,7 +240,8 @@ def build_report(conn, since: str | None = None) -> dict[str, Any]:
         "dataset": {
             "closed_trades": len(rows),
             "open_trades": count_open(conn),
-            "left_out_no_result": count_left_out(conn),
+            "left_out_no_result": _left_out(conn)[0],
+            "left_out_options": _left_out(conn)[1],
             "first_closed_at": rows[0].get("closed_at") if rows else None,
             "last_closed_at": rows[-1].get("closed_at") if rows else None,
             "fingerprint": fingerprint(rows),
@@ -282,6 +289,13 @@ def render_markdown(report: dict[str, Any]) -> str:
             "(no matching position at the broker, or a missing price) and are left out of every figure.",
             "",
         ]
+        if data.get("left_out_options"):
+            lines += [
+                f"Option contracts among them: {data['left_out_options']}. A contract that drops out this way "
+                "has most likely expired worthless, so the option figures below are too favourable by about "
+                "that many total losses.",
+                "",
+            ]
     if not report["overall"]:
         lines += ["No paper trade has closed yet, so there is nothing to measure.", ""]
         return "\n".join(lines)

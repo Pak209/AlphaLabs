@@ -37,6 +37,7 @@ It places no orders and reads no market data.
 from __future__ import annotations
 
 import json
+import math
 import os
 from datetime import date, timedelta
 from pathlib import Path
@@ -126,13 +127,20 @@ def risk_profile(asset_type: str, dry_run: bool = True) -> str:
     return {"crypto": "learning_crypto", "option": "learning_option"}.get(kind, "learning")
 
 
-def _number(value: Any, fallback: float, minimum: float = 0.0) -> float:
-    """A usable number from the config, or the fallback when the value is not one."""
+def _number(value: Any, fallback: float, *, above_zero: bool = False) -> float:
+    """A usable number from the config, or the fallback when the value is not one.
+
+    Usable means a finite number that is not negative, and above zero where
+    zero would be harmful (a stop distance of 0 would close every position at
+    or below its entry on the next pass).
+    """
+    if isinstance(value, bool):
+        return float(fallback)
     try:
         number = float(value)
     except (TypeError, ValueError):
         return float(fallback)
-    if number != number or number < minimum:  # NaN or below the floor
+    if not math.isfinite(number) or number < 0 or (above_zero and number == 0):
         return float(fallback)
     return number
 
@@ -157,10 +165,13 @@ def settings(config_path: str | Path) -> dict[str, Any]:
         merged[key] = {**DEFAULTS[key], **(block.get(key) if isinstance(block.get(key), dict) else {})}
     for key, fallback in DEFAULTS["radar"].items():
         merged["radar"][key] = _number(merged["radar"].get(key), fallback)
-    for key in ("stop_loss_pct", "take_profit_pct", "max_holding_days", "close_at_dte"):
+    for key in ("stop_loss_pct", "take_profit_pct"):
+        merged["options"][key] = _number(merged["options"].get(key), DEFAULTS["options"][key], above_zero=True)
+    for key in ("max_holding_days", "close_at_dte"):
         merged["options"][key] = _number(merged["options"].get(key), DEFAULTS["options"][key])
+    configured = merged["options"].get("styles")
     styles = []
-    for style in merged["options"].get("styles") or []:
+    for style in configured if isinstance(configured, list) else []:
         if not isinstance(style, dict) or not style.get("name"):
             continue
         min_dte = int(_number(style.get("min_dte"), 7))

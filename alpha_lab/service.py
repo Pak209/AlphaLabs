@@ -82,6 +82,9 @@ _ATTEMPT_LEG: contextvars.ContextVar = contextvars.ContextVar("alphalab_attempt_
 # How long an open paper trade may have no matching broker position before
 # the exit pass stops waiting for it and marks the row unreconciled.
 _UNRECONCILED_GRACE_MINUTES = 30
+# How long a closing order may stay unfilled, or unreadable, before the exit
+# pass says so in an alert.
+_EXIT_ORDER_PATIENCE_MINUTES = 60
 # An order in one of these states can still fill.
 _ORDER_WORKING_STATES = {
     "new", "accepted", "pending_new", "partially_filled", "accepted_for_bidding",
@@ -1310,7 +1313,10 @@ class AlphaLabService:
                     "reasons": [f"paired option leg failed: {str(exc)[:200]}"],
                     "ticker": equity_result.get("ticker"),
                     "order_payload": None,
-                    "order_response": {"submitted": False, "message": "No Alpaca paper order was placed."},
+                    # The failure may have come after the order went out, so
+                    # this row must not claim that nothing was placed.
+                    "order_response": {"submitted": None,
+                                       "message": "Outcome unknown: check the paper account for an option order."},
                 }
                 try:  # one audit row per attempt, even when the attempt blew up
                     self._log_execution_attempt(idea_id, paired, dry_run=False)
@@ -2077,9 +2083,10 @@ class AlphaLabService:
         held = {self._symbol_key(position.get("symbol")) for position in positions}
         closed: list[dict[str, Any]] = []
         waiting: set[str] = set()
+        settled: set[str] = set()
         retired = 0
         if live:
-            waiting, retired = self._reconcile_open_trades(open_rows, held, closed)
+            waiting, settled, retired = self._reconcile_open_trades(open_rows, held, closed)
 
         evaluated, decisions = 0, []
         skipped: dict[str, int] = {}
@@ -2096,6 +2103,11 @@ class AlphaLabService:
                 continue
             if key in waiting:
                 skip("earlier closing order still working")
+                continue
+            if key in settled:
+                # The earlier closing order filled after the position list
+                # was read, so the list still shows a position that is gone.
+                skip("closed by an earlier order")
                 continue
             entry = float(position.get("avg_entry_price") or 0)
             qty = float(position.get("qty") or 0)
@@ -2206,59 +2218,104 @@ class AlphaLabService:
         open_rows: dict[str, list[dict[str, Any]]],
         held: set[str],
         closed: list[dict[str, Any]],
-    ) -> tuple[set[str], int]:
-        """Bring open trade rows back in line with the broker before exits are judged.
+    ) -> tuple[set[str], set[str], int]:
+        """Bring the trade rows back in line with the broker before exits are judged.
 
-        Three cases, per open row:
+        First, every closing order from an earlier pass that was not yet known
+        to have filled is looked up:
 
-        * It has a closing order from an earlier pass. If that order has now
-          filled, the row is settled at the real fill. If the order is still
-          working, the symbol is left alone this pass.
-        * It is not the newest open row on its symbol. Only one position per
-          symbol can be open, so the row is left over from a position that is
-          gone. It is marked unreconciled.
-        * It is the newest row but the broker holds no such position, and has
-          not for longer than the grace period (closed by hand, an entry that
-          never filled, an expired contract). It is marked unreconciled.
+        * filled: its trade row is settled at the real fill;
+        * still working: the symbol is left alone this pass, so the position
+          is not closed twice (an alert is raised once it has been working for
+          over an hour);
+        * ended without filling (cancelled, expired, refused): any part that
+          did fill is kept for the final settlement, and the position is
+          judged again as normal.
 
-        An unreconciled row keeps no result, because its real one is unknown.
-        Settled rows are removed from ``open_rows`` and reported in ``closed``.
-        Returns the symbols still waiting on a closing order, and how many
-        rows were marked unreconciled.
+        Then the open rows themselves:
+
+        * a row that is not the newest open row on its symbol is left over
+          from a position that is gone (only one can be open per symbol);
+        * the newest row whose position the broker has not held for longer
+          than the grace period, and whose entry order is no longer working,
+          is also left over (closed by hand, never filled, expired).
+
+        Leftover rows are marked unreconciled. They keep no result, because
+        their real one is unknown. Returns the symbols still waiting on a
+        closing order, the symbols settled in this pass, and how many rows
+        were marked unreconciled. Settled and retired rows are removed from
+        ``open_rows``.
         """
         waiting: set[str] = set()
+        settled: set[str] = set()
         retired = 0
         broker = None
+        with connect(self.db_path) as conn:
+            pending = AlphaLabRepository(conn).list_working_exit_orders()
+        rows_by_id = {int(row["id"]): (key, row) for key, rows in open_rows.items() for row in rows}
+
+        for exit_order in pending:
+            key = self._symbol_key(exit_order.get("symbol"))
+            age_minutes = (self._days_since(exit_order.get("created_at")) or 0.0) * 1440.0
+            overdue = age_minutes >= _EXIT_ORDER_PATIENCE_MINUTES
+            try:
+                broker = broker or self._broker(dry_run=False)
+                order = broker.get_order(exit_order["alpaca_order_id"]) or {}
+                status = str(order.get("status") or "").lower()
+            except Exception as exc:
+                if not overdue:
+                    waiting.add(key)       # cannot tell yet whether it filled
+                    continue
+                # Unreadable for over an hour: stop waiting on it, say so, and
+                # let the position be judged again.
+                with connect(self.db_path) as conn:
+                    AlphaLabRepository(conn).resolve_exit_order(int(exit_order["id"]), "ended")
+                self._alert_exit_failure(
+                    str(exit_order.get("symbol")), {"verdict": exit_order.get("verdict")},
+                    f"its closing order could not be read from the broker for over an hour ({str(exc)[:100]})")
+                continue
+            filled_qty, filled_price = self._order_fill(order)
+            if status == "filled":
+                with connect(self.db_path) as conn:
+                    AlphaLabRepository(conn).resolve_exit_order(
+                        int(exit_order["id"]), "filled", filled_qty, filled_price)
+                settled.add(key)
+                tracked = rows_by_id.get(int(exit_order["trade_id"])) if exit_order.get("trade_id") else None
+                if tracked:
+                    row_key, row = tracked
+                    closed.append(self._settle_from_exit_order(row, order))
+                    open_rows[row_key] = [r for r in open_rows.get(row_key, []) if int(r["id"]) != int(row["id"])]
+                continue
+            if status in _ORDER_WORKING_STATES:
+                waiting.add(key)
+                if overdue:
+                    try:
+                        self.notifications.notify_event(
+                            "WATCH",
+                            f"Closing order still not filled: {exit_order.get('symbol')}",
+                            f"The order to close {exit_order.get('symbol')} was sent over an hour ago and has "
+                            f"not filled (status {status}). The position is still open and is not being re-closed.",
+                            source="exit-manager",
+                            dedup_key=f"exit-working:{exit_order.get('alpaca_order_id')}",
+                        )
+                    except Exception:
+                        pass
+                continue
+            # Ended without filling in full. Keep whatever part did fill.
+            with connect(self.db_path) as conn:
+                AlphaLabRepository(conn).resolve_exit_order(int(exit_order["id"]), "ended", filled_qty, filled_price)
+
         grace_days = _UNRECONCILED_GRACE_MINUTES / 1440.0
         for key in list(open_rows):
             keep: list[dict[str, Any]] = []
             for index, row in enumerate(open_rows[key]):
-                trade_id = int(row["id"])
-                with connect(self.db_path) as conn:
-                    order_id = AlphaLabRepository(conn).exit_order_id_for_trade(trade_id)
-                if order_id:
-                    try:
-                        broker = broker or self._broker(dry_run=False)
-                        order = broker.get_order(order_id)
-                    except Exception:
-                        # Cannot tell whether it filled: do nothing with this
-                        # symbol until the broker answers.
-                        waiting.add(key)
-                        keep.append(row)
-                        continue
-                    status = str(order.get("status") or "").lower()
-                    if status == "filled":
-                        closed.append(self._settle_from_exit_order(row, order))
-                        continue
-                    if status in _ORDER_WORKING_STATES:
-                        waiting.add(key)
-                        keep.append(row)
-                        continue
                 age = self._days_since(row.get("opened_at"))
-                gone = key not in held and (age is None or age >= grace_days)
+                gone = key not in held and key not in waiting and (age is None or age >= grace_days)
+                if index == 0 and gone and self._entry_order_still_working(row, age):
+                    gone = False
                 if index > 0 or gone:
                     with connect(self.db_path) as conn:
-                        AlphaLabRepository(conn).mark_trade_unreconciled(trade_id)
+                        AlphaLabRepository(conn).mark_trade_unreconciled(int(row["id"]))
                     retired += 1
                     continue
                 keep.append(row)
@@ -2266,31 +2323,80 @@ class AlphaLabService:
                 open_rows[key] = keep
             else:
                 open_rows.pop(key, None)
-        return waiting, retired
+        return waiting, settled, retired
+
+    def _entry_order_still_working(self, trade: dict[str, Any], age_days: float | None) -> bool:
+        """True while a row's entry order may still fill, so the row is not retired early.
+
+        Entries are day orders (crypto fills at once), so after a day the
+        answer is no without asking. If the broker cannot be asked, the row is
+        kept for now.
+        """
+        if age_days is None or age_days >= 1.0:
+            return False
+        with connect(self.db_path) as conn:
+            order_id = AlphaLabRepository(conn).entry_order_id_for_trade(int(trade["id"]))
+        if not order_id:
+            return False
+        try:
+            order = self._broker(dry_run=False).get_order(order_id) or {}
+        except Exception:
+            return True
+        return str(order.get("status") or "").lower() in _ORDER_WORKING_STATES
+
+    @staticmethod
+    def _order_fill(order: dict[str, Any]) -> tuple[float | None, float | None]:
+        """(filled quantity, average fill price) from an order, or None where absent."""
+        def number(value: Any) -> float | None:
+            try:
+                parsed = abs(float(value))
+            except (TypeError, ValueError):
+                return None
+            return parsed if parsed > 0 else None
+        return number(order.get("filled_qty")), number(order.get("filled_avg_price"))
+
+    def _settle_trade(
+        self,
+        repo: AlphaLabRepository,
+        trade: dict[str, Any],
+        symbol: str,
+        entry_price: float,
+        quantity: float,
+        exit_price: float,
+        direction: int,
+    ) -> tuple[float, float]:
+        """Close a trade row at its real result: (realized P/L, average exit price).
+
+        Any part an earlier closing order sold before it ended is added in, so
+        a position closed in two pieces is booked for all of it, at the
+        size-weighted average of the prices it was sold at.
+        """
+        fills = repo.partial_exit_fills(int(trade["id"])) + [(quantity, exit_price)]
+        total = sum(qty for qty, _ in fills)
+        average_exit = sum(qty * price for qty, price in fills) / total
+        multiplier = 100 if _OCC_SUFFIX_RE_SERVICE.search(symbol.upper()) else 1
+        realized = round((average_exit - entry_price) * total * multiplier * direction, 4)
+        repo.close_trade(int(trade["id"]), round(average_exit, 6), realized, "closed")
+        return realized, average_exit
 
     def _settle_from_exit_order(self, trade: dict[str, Any], order: dict[str, Any]) -> dict[str, Any]:
         """Settle a trade row from a closing order that filled after its own pass."""
         symbol = str(trade.get("contract_symbol") or trade.get("ticker") or "")
         result: dict[str, Any] = {"symbol": symbol, "verdict": "earlier_exit_filled",
                                   "order_id": order.get("id"), "trades_settled": 0}
-        exit_price = self._submitted_price(order)
+        quantity, exit_price = self._order_fill(order)
         entry_price = float(trade.get("entry_price") or 0)
-        try:
-            quantity = abs(float(order.get("filled_qty") or 0))
-        except (TypeError, ValueError):
-            quantity = 0.0
         with connect(self.db_path) as conn:
             repo = AlphaLabRepository(conn)
-            if not exit_price or entry_price <= 0 or quantity <= 0:
+            if not exit_price or not quantity or entry_price <= 0:
                 repo.mark_trade_unreconciled(int(trade["id"]))
                 result["error"] = "closing order filled but its price or size is missing; row marked unreconciled"
                 return result
             # A sell closes a long; a buy closes a short.
             direction = -1 if str(order.get("side") or "").lower() == "buy" else 1
-            multiplier = 100 if _OCC_SUFFIX_RE_SERVICE.search(symbol.upper()) else 1
-            realized = round((exit_price - entry_price) * quantity * multiplier * direction, 4)
-            repo.close_trade(int(trade["id"]), exit_price, realized, "closed")
-        result.update({"exit_fill": exit_price, "trades_settled": 1, "realized_pl": realized})
+            realized, average_exit = self._settle_trade(
+                repo, trade, symbol, entry_price, quantity, exit_price, direction)
+        result.update({"exit_fill": average_exit, "trades_settled": 1, "realized_pl": realized})
         try:
             self.notifications.notify_event(
                 "WATCH",
@@ -2317,8 +2423,9 @@ class AlphaLabService:
         filled, and at the fill price. Entry price, size and direction come
         from the broker's own position, which is the truth for what was held
         (the row's entry may be a pre-trade quote, or missing). A closing
-        order that has not filled yet is recorded against the row and picked
-        up by the next pass. A close that fails raises an alert.
+        order that has not filled yet is recorded and picked up by the next
+        pass, whether or not the position has a trade row. A close that fails
+        raises an alert.
         """
         result = {**record, "trades_settled": 0}
         try:
@@ -2330,55 +2437,56 @@ class AlphaLabService:
             return result
         order_id = response.get("id")
         result["order_id"] = order_id
-        order_status, fill = "filled", self._submitted_price(response)
+        # A broker with no order lookup (test doubles only; the Alpaca client
+        # always has one) is taken to have filled at once.
+        order, order_status = response, "filled"
         if order_id and hasattr(broker, "get_order"):
             try:
-                order = self._poll_fill(broker, order_id, attempts=5, delay=1.0)
+                order = self._poll_fill(broker, order_id, attempts=5, delay=1.0) or {}
             except Exception:
                 order = {}
             order_status = str(order.get("status") or "unknown").lower()
-            fill = self._submitted_price(order) if order_status == "filled" else None
+        filled = order_status == "filled"
+        working = order_status in _ORDER_WORKING_STATES or order_status == "unknown"
+        filled_qty, filled_price = self._order_fill(order)
         entry_price = float(record.get("entry") or 0)
         try:
             with connect(self.db_path) as conn:
                 repo = AlphaLabRepository(conn)
-                if trade is not None:
-                    if order_id:
-                        repo.create_order({
-                            "trade_id": int(trade["id"]),
-                            "alpaca_order_id": order_id,
-                            "ticker": symbol,
-                            "side": "buy" if position_qty < 0 else "sell",
-                            "payload": {"close_position": symbol, "verdict": record.get("verdict")},
-                            "response": response,
-                            "status": "exit_submitted",
-                            "dry_run": False,
-                        })
-                    if entry_price > 0:
-                        repo.record_fill(int(trade["id"]), entry_price, "paper_open")
-                if order_status != "filled":
-                    if order_status in _ORDER_WORKING_STATES or order_status == "unknown":
-                        result["pending"] = True
-                        result["order_status"] = order_status
-                    else:
-                        result["error"] = f"closing order ended {order_status}; position is still open"
-                        self._alert_exit_failure(symbol, record, result["error"])
-                    return result
-                if fill:
-                    exit_price = fill
-                    result["exit_fill"] = fill
                 if trade is not None and entry_price > 0:
-                    quantity = abs(float(position_qty or 0))
-                    if quantity <= 0:
-                        quantity = float(trade.get("contracts") or trade.get("quantity") or 0)
-                    direction = -1 if position_qty < 0 else 1
-                    multiplier = 100 if _OCC_SUFFIX_RE_SERVICE.search(symbol.upper()) else 1
-                    realized = round((exit_price - entry_price) * quantity * multiplier * direction, 4)
-                    repo.close_trade(int(trade["id"]), exit_price, realized, "closed")
-                    result["trades_settled"] = 1
-                    result["realized_pl"] = realized
+                    repo.record_fill(int(trade["id"]), entry_price, "paper_open")
+                if order_id:
+                    repo.record_exit_order(
+                        int(trade["id"]) if trade is not None else None, symbol, order_id,
+                        side="buy" if position_qty < 0 else "sell",
+                        verdict=str(record.get("verdict") or ""),
+                        state="filled" if filled else "working" if working else "ended",
+                        filled_qty=filled_qty, filled_avg_price=filled_price,
+                    )
+                if working:
+                    result["pending"] = True
+                    result["order_status"] = order_status
+                    return result
+                if not filled:
+                    result["error"] = f"closing order ended {order_status}; position is still open"
+                    self._alert_exit_failure(symbol, record, result["error"])
+                    return result
+                if filled_price:
+                    exit_price = filled_price
+                    result["exit_fill"] = filled_price
+                if trade is not None and entry_price > 0:
+                    quantity = abs(float(position_qty or 0)) or float(
+                        trade.get("contracts") or trade.get("quantity") or 0)
+                    if quantity > 0:
+                        realized, average_exit = self._settle_trade(
+                            repo, trade, symbol, entry_price, quantity, exit_price,
+                            -1 if position_qty < 0 else 1)
+                        result["trades_settled"] = 1
+                        result["realized_pl"] = realized
+                        result["exit_price"] = average_exit
         except Exception as exc:
-            result["error"] = f"position closed but the trade row was not settled: {str(exc)[:120]}"
+            result["error"] = (f"closing order {order_id or ''} was sent (status {order_status}) but could not be "
+                               f"recorded: {str(exc)[:100]}").replace("  ", " ")
             self._alert_exit_failure(symbol, record, result["error"])
             return result
         try:
@@ -2395,15 +2503,20 @@ class AlphaLabService:
         return result
 
     def _alert_exit_failure(self, symbol: str, record: dict[str, Any], detail: str) -> None:
-        """A stop, target or expiry close that did not happen must not be silent."""
+        """A stop, target or expiry close that did not happen must not be silent.
+
+        One alert per symbol per day at most, so a failure on a later day is
+        not hidden behind an alert nobody has dismissed.
+        """
         try:
+            verdict = str(record.get("verdict") or "")
             self.notifications.notify_event(
                 "WATCH",
-                f"Exit FAILED: {symbol} {record.get('verdict', '')}".strip(),
-                f"{symbol} should have been closed ({str(record.get('verdict', '')).replace('_', ' ')}) "
+                f"Exit FAILED: {symbol} {verdict}".strip(),
+                f"{symbol} should have been closed ({verdict.replace('_', ' ') or 'exit'}) "
                 f"but was not: {detail}",
                 source="exit-manager",
-                dedup_key=f"exit-failed:{symbol}",
+                dedup_key=f"exit-failed:{symbol}:{datetime.now(timezone.utc).date().isoformat()}",
             )
         except Exception:
             pass
@@ -2680,35 +2793,41 @@ class AlphaLabService:
                     "gate_results": [self._approval_gate_record(False, status, reason)],
                     "first_failed_gate": "human_approval",
                 }, cleared
-            if not is_option_order and (
-                not explanation or (not explanation.get("analyst_assisted") and asset_type != "crypto")
-            ):
-                return None, cleared
-            approval_required = self._paper_approval_required() or (
-                is_option_order and self._option_approval_required()
-            )
-            if not approval_required:
-                return None, cleared
             if status == "approved":
                 return None, cleared
-            # Learning mode, armed, is the operator's standing instruction to
-            # trade the paper account unattended, options included, so the
-            # sign-off is recorded as not given and not enforced. It does not
-            # reopen an idea a reviewer has ever turned down: regenerating an
-            # explanation puts such an idea back to needs_review, and that
-            # idea still waits for a human.
-            if learning.applies(dry_run=False) and not repo.idea_was_refused_by_reviewer(idea_id):
-                record = self._approval_gate_record(
-                    False, status or "pending", "learning mode: placed without sign-off")
-                record["enforced"] = False
-                return None, record
+            # An idea a reviewer has ever turned down waits for a human to
+            # approve it, whatever else is switched on. Regenerating its
+            # explanation puts it back to needs_review; that is a request for
+            # a second look, not permission to trade.
+            refused_before = repo.idea_was_refused_by_reviewer(idea_id)
+            if not refused_before:
+                if not is_option_order and (
+                    not explanation or (not explanation.get("analyst_assisted") and asset_type != "crypto")
+                ):
+                    return None, cleared
+                approval_required = self._paper_approval_required() or (
+                    is_option_order and self._option_approval_required()
+                )
+                if not approval_required:
+                    return None, cleared
+                # Learning mode, armed, is the operator's standing instruction
+                # to trade the paper account unattended, options included, so
+                # the sign-off is recorded as not given and not enforced.
+                if learning.applies(dry_run=False):
+                    record = self._approval_gate_record(
+                        False, status or "pending", "learning mode: placed without sign-off")
+                    record["enforced"] = False
+                    return None, record
             # Make the blocked idea actually approvable: ideas that never
             # entered review at creation (plain equity ideas hitting the
             # option-approval rule) get queued now, so the push notification
             # leads to a working Approve button. Idempotent; never resets a
             # decided status.
             repo.queue_idea_for_review(idea_id)
-            if is_option_order:
+            if refused_before:
+                reason = ("This idea was turned down by a reviewer before; it needs a fresh human approval "
+                          "before Alpaca paper execution.")
+            elif is_option_order:
                 reason = "Option order requires human approval before Alpaca paper execution."
             else:
                 reason = f"{asset_type.title()} signal requires human approval before Alpaca paper execution."

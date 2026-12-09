@@ -90,13 +90,18 @@ def _apply_profile(data: dict[str, Any], profile: str) -> dict[str, Any]:
         layer: Any = data
         for key in path:
             layer = layer.get(key) if isinstance(layer, dict) else None
-        if path[0] == "learning" and not (isinstance(layer, dict) and layer):
+        if path[0] == "learning":
             # Fail closed: a learning profile whose limits are missing,
             # misspelled or empty must not silently trade under the standing
             # limits (a larger size) while the learning rules are in force.
-            raise ConfigError(
-                f"learning profile '{profile}' requested but config has no usable '{'.'.join(path)}' block"
-            )
+            if not (isinstance(layer, dict) and layer):
+                raise ConfigError(
+                    f"learning profile '{profile}' requested but config has no usable '{'.'.join(path)}' block"
+                )
+            # Same reason, one level down: every learning block must state its
+            # own dollar cap, so a misspelled key cannot inherit the standing one.
+            if "max_position_size_usd" not in layer:
+                raise ConfigError(f"'{'.'.join(path)}' must set max_position_size_usd")
         if isinstance(layer, dict):
             merged.update(layer)
     return merged
