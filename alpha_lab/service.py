@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextvars
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,7 @@ from paper_trader.decision_engine import evaluate_signal, serialize_decision
 from paper_trader.models import Signal
 from paper_trader.simulated_broker import SimulatedPaperBroker
 
+from . import learning
 from .analyst import build_market_briefing, build_trade_explanation, chat_reply
 from .database import connect, init_db, resolve_db_path
 from .models import normalize_idea_payload
@@ -70,6 +72,21 @@ DEFAULT_AUDIT_LOG = "alpha_lab/data/audit.jsonl"
 FALSE_ENV_VALUES = {"0", "false", "no", "off"}
 # OCC option suffix (underlying + YYMMDD + C/P + strike) — exit manager skips these.
 _OCC_SUFFIX_RE_SERVICE = __import__("re").compile(r"\d{6}[CP]\d{8}$")
+
+# Set while learning mode places the option leg that accompanies an equity
+# trade. _log_execution_attempt stamps it on the audit row as "_leg", and the
+# per-idea diagnostics skip rows that carry it.
+PAIRED_OPTION_LEG = "paired_option"
+_ATTEMPT_LEG: contextvars.ContextVar = contextvars.ContextVar("alphalab_attempt_leg", default=None)
+
+# How long an open paper trade may have no matching broker position before
+# the exit pass stops waiting for it and marks the row unreconciled.
+_UNRECONCILED_GRACE_MINUTES = 30
+# An order in one of these states can still fill.
+_ORDER_WORKING_STATES = {
+    "new", "accepted", "pending_new", "partially_filled", "accepted_for_bidding",
+    "held", "calculated", "pending_replace", "replaced", "pending_cancel", "stopped",
+}
 
 
 class AlphaLabService:
@@ -438,7 +455,13 @@ class AlphaLabService:
         dry_run: bool = True,
     ) -> dict[str, Any]:
         """Run Catalyst Intelligence: collect/score, optionally persist and test ideas."""
-        radar = get_catalyst_radar(payload, live=live)
+        # Learning mode lowers the radar floor so weaker catalysts are also
+        # measured. The argument is only passed while the mode is on; with it
+        # off the call is the standing one.
+        radar_kwargs: dict[str, Any] = {}
+        if learning.learning_mode():
+            radar_kwargs["learning_radar"] = learning.settings(self.risk_config_path)["radar"]
+        radar = get_catalyst_radar(payload, live=live, **radar_kwargs)
         with connect(self.db_path) as conn:
             repo = AlphaLabRepository(conn)
             regime = current_market_regime(repo)
@@ -812,7 +835,16 @@ class AlphaLabService:
         return {**brief, "signals": signals, "test_result": result}
 
     def poll_crypto_24_7(self) -> dict[str, Any]:
-        """Dry-run-only crypto scanner that is independent from equity hours."""
+        """Crypto scanner that is independent from equity hours.
+
+        Dry-run only, whatever the scheduler mode, with one exception: while
+        learning mode is on and both arming switches are set it sends its
+        signals for paper execution (docs/LEARNING_MODE.md).
+        """
+        paper = learning.feature_enabled("crypto") and learning.paper_armed()
+        execution_mode = "paper" if paper else "dry_run"
+        run_type = "paper_scan" if paper else "dry_run_scan"
+        queued_reason = "queued for paper order" if paper else "queued for dry-run simulation"
         recent = self._recent_crypto_theses()
         cooldown = self._crypto_symbols_in_cooldown()
         open_positions = self._open_crypto_position_symbols()
@@ -885,7 +917,7 @@ class AlphaLabService:
                 self._crypto_signal_log(
                     canonical,
                     signal=signal,
-                    reason="queued for dry-run simulation",
+                    reason=queued_reason,
                     freshness=market.get("last_updated") or market.get("fetched_at"),
                 )
             )
@@ -908,11 +940,12 @@ class AlphaLabService:
                 },
                 note=note,
                 signal_logs=signal_logs,
+                **({"paper_orders_allowed": True} if paper else {}),
             )
-            self._record_scanner_run("crypto_24_7", "dry_run_scan", summary)
+            self._record_scanner_run("crypto_24_7", run_type, summary)
             return {"status": status, "asset_type": "crypto", "signals": [],
-                    "test_result": {"dry_run": True, "results": [], "note": note}, "signal_logs": signal_logs}
-        result = self.import_and_test({"signals": signals, "execution_mode": "dry_run"})
+                    "test_result": {"dry_run": not paper, "results": [], "note": note}, "signal_logs": signal_logs}
+        result = self.import_and_test({"signals": signals, "execution_mode": execution_mode})
         for item in result.get("results") or []:
             idea = item.get("idea") or {}
             test_result = item.get("test_result") or {}
@@ -940,8 +973,9 @@ class AlphaLabService:
                     "no shorts: Alpaca crypto is long-only": no_short_skips,
                 },
                 signal_logs=signal_logs,
+                **({"paper_orders_allowed": True} if paper else {}),
         )
-        self._record_scanner_run("crypto_24_7", "dry_run_scan", summary)
+        self._record_scanner_run("crypto_24_7", run_type, summary)
         return {"status": "ok", "asset_type": "crypto", "signals": signals, "test_result": result, "signal_logs": signal_logs}
 
     def poll_weekend_crypto(self, dry_run: bool = True) -> dict[str, Any]:
@@ -1003,10 +1037,19 @@ class AlphaLabService:
         with connect(self.db_path) as conn:
             repo = AlphaLabRepository(conn)
             idea = repo.get_idea(idea_id)
-            selection = self._select_option_contract(idea) if as_option else None
+            # Learning rules govern a preview whenever the mode is on, and a
+            # real order only while the scheduler is armed (learning.applies).
+            learning_rules = learning.applies(dry_run)
+            selection = None
+            if as_option:
+                # The standing call keeps its one-argument shape.
+                selection = (self._select_option_contract(idea, learning_rules=True) if learning_rules
+                             else self._select_option_contract(idea))
             signal = self._signal_from_idea(idea, as_option=as_option)
             broker = self._broker(dry_run=True)
-            config_profile = "crypto" if signal.asset_type == "crypto" else "default"
+            # Standing profiles unless the learning rules apply, in which case
+            # the learning limits do (more names and trades, smaller size).
+            config_profile = learning.risk_profile(signal.asset_type, dry_run=dry_run)
             alpha_score, options_signal, institutional_signal = self._score_idea(idea)
             alpha = alpha_score.model_dump()
             decision = evaluate_signal(
@@ -1023,6 +1066,9 @@ class AlphaLabService:
             payload["institutional"] = institutional_signal.model_dump()
             if selection:
                 payload["option"] = selection
+            if learning_rules:
+                payload["learning_mode"] = True
+                payload["risk_profile"] = config_profile
             decision_log_id = repo.log_decision(idea_id, payload["action"], payload["reasons"], payload)
             payload["decision_log_id"] = decision_log_id
             if not decision.accepted:
@@ -1034,15 +1080,13 @@ class AlphaLabService:
     def place_trade(self, idea_id: int, dry_run: bool = True, as_option: bool = False) -> dict[str, Any]:
         pre_gate_records: list[dict[str, Any]] = []
         if not dry_run:
-            approval_error = self._paper_execution_approval_error(idea_id, as_option=as_option)
+            approval_error, approval_record = self._paper_execution_approval_check(idea_id, as_option=as_option)
             if approval_error:
                 self._log_execution_attempt(idea_id, approval_error, dry_run=dry_run)
                 if approval_error.get("action") == "needs_human_approval":
                     self._notify_approval_required(idea_id, approval_error)
                 return approval_error
-            pre_gate_records.append(
-                self._approval_gate_record(True, "approved_or_not_required", "")
-            )
+            pre_gate_records.append(approval_record)
         try:
             decision = self.run_decision(idea_id, dry_run=dry_run, as_option=as_option)
         except OptionSelectionError as exc:
@@ -1100,6 +1144,13 @@ class AlphaLabService:
         # In dry-run it is advisory (enforced=False, the trade still simulates);
         # in paper mode it blocks. Recording both lets the waterfall answer
         # "how many dry-run trades would the alpha gate have stopped?".
+        # Learning mode makes it advisory for paper orders too: the order is
+        # placed at the learning size and the trade is labelled with the lane
+        # it belongs to, so results can be compared across the gate.
+        learning_on = learning.applies(dry_run)
+        alpha_gate_enforced = not dry_run and not learning_on
+        if learning_on:
+            decision["lane"] = "core" if eligibility_error is None else "learning"
         alpha_payload = decision.get("alpha") or {}
         decision["gate_results"] = list(decision.get("gate_results") or []) + [{
             "stage": "paper_eligibility",
@@ -1110,12 +1161,12 @@ class AlphaLabService:
             "comparator": ">=",
             "tier": alpha_payload.get("tier"),
             "detail": "" if eligibility_error is None else eligibility_error["reasons"][0],
-            "enforced": not dry_run,
+            "enforced": alpha_gate_enforced,
         }]
         if eligibility_error:
             decision["paper_eligible"] = False
             decision["paper_eligibility_reason"] = eligibility_error["reasons"][0]
-            if not dry_run:
+            if alpha_gate_enforced:
                 result = {**decision, **eligibility_error}
                 result["first_failed_gate"] = result.get("first_failed_gate") or "alpha_composite_tier"
                 with connect(self.db_path) as conn:
@@ -1141,6 +1192,32 @@ class AlphaLabService:
             result = {**decision, "accepted": False, "action": "broker_unavailable", "reasons": [reason], "order_response": {"submitted": False, "message": "No Alpaca paper order was placed."}}
             self._log_execution_attempt(idea_id, result, dry_run=dry_run)
             return result
+        if not dry_run:
+            # The decision engine's max-trades-per-day gate counts these
+            # entries. Nothing on this path wrote them before, so the cap
+            # never bound for orders placed by the service.
+            try:
+                AuditLog(self.audit_log_path).write("order_submitted", {
+                    "idea_id": idea_id,
+                    "ticker": order_payload.get("symbol"),
+                    "asset_type": decision.get("asset_type"),
+                    "order_id": response.get("id"),
+                })
+            except OSError as exc:
+                # The order is already placed. Without this entry the daily
+                # cap undercounts, so say so loudly instead of passing quietly.
+                try:
+                    self.notifications.notify_event(
+                        "WATCH",
+                        "Audit log write failed",
+                        f"A paper order for {order_payload.get('symbol')} was placed but could not be "
+                        f"written to the audit log ({str(exc)[:120]}). The daily order cap undercounts "
+                        "until the log is writable again.",
+                        source="paper-execution",
+                        dedup_key="audit-log-write-failed",
+                    )
+                except Exception:
+                    pass
         side = order_payload["side"]
         option = decision.get("option")
         # Option fills are priced per-contract; the stock last-trade endpoint does not
@@ -1183,7 +1260,12 @@ class AlphaLabService:
                     "dry_run": dry_run,
                 }
             )
-            if submitted_price and not dry_run:
+            # The idea's outcome record measures the UNDERLYING from this
+            # reference price. An option fill is a premium, not a share price;
+            # writing it here would turn the idea's later move into nonsense
+            # (a $4 premium against a $180 share price), so option orders
+            # leave the record alone.
+            if submitted_price and not dry_run and not option:
                 idea = repo.get_idea(idea_id)
                 repo.upsert_signal_evaluation(
                     idea_id,
@@ -1193,7 +1275,66 @@ class AlphaLabService:
         result = {**decision, "order_response": response}
         result["trade_id"] = trade_id
         self._log_execution_attempt(idea_id, result, dry_run=dry_run, submitted_price=submitted_price)
+        if not dry_run and not as_option and learning_on:
+            self._maybe_place_paired_option(idea_id, result)
         return result
+
+    def _maybe_place_paired_option(self, idea_id: int, equity_result: dict[str, Any]) -> None:
+        """Learning mode: also express a traded equity idea with one option contract.
+
+        The same idea then has two measured results, shares and an option, so
+        the two ways of acting on a signal can be compared like for like. The
+        option leg goes through place_trade with as_option=True, so it meets
+        the decision engine's checks (budget, open-position cap, trades per
+        day, option-duplicate rule) and leaves its own audit row. Whatever
+        happens to the option leg, the equity trade stands.
+        """
+        if not (learning.feature_enabled("options") and learning.paper_armed()):
+            return
+        if str(equity_result.get("asset_type") or "equity") != "equity":
+            return
+        if equity_result.get("bias") not in {"bullish", "bearish"}:
+            return
+        # Every audit row this leg writes is tagged, so the per-idea
+        # diagnostics ("which gate stopped this idea?") keep reading the
+        # equity attempt and never mistake a refused option leg for the
+        # idea's own outcome.
+        token = _ATTEMPT_LEG.set(PAIRED_OPTION_LEG)
+        try:
+            try:
+                paired = self.place_trade(idea_id, dry_run=False, as_option=True)
+            except Exception as exc:  # the equity trade must stand regardless
+                paired = {
+                    "accepted": False,
+                    "action": "error",
+                    "reasons": [f"paired option leg failed: {str(exc)[:200]}"],
+                    "ticker": equity_result.get("ticker"),
+                    "order_payload": None,
+                    "order_response": {"submitted": False, "message": "No Alpaca paper order was placed."},
+                }
+                try:  # one audit row per attempt, even when the attempt blew up
+                    self._log_execution_attempt(idea_id, paired, dry_run=False)
+                except Exception:
+                    pass
+        finally:
+            _ATTEMPT_LEG.reset(token)
+        traded = bool(paired.get("accepted")) and paired.get("trade_id") is not None
+        equity_result["paired_option"] = {
+            "accepted": traded,
+            "action": paired.get("action"),
+            "reasons": paired.get("reasons") or [],
+            "trade_id": paired.get("trade_id"),
+            "contract_symbol": (paired.get("option") or {}).get("contract_symbol"),
+            "style": (paired.get("option") or {}).get("style"),
+        }
+        if not traded:
+            # A refused option leg marks the idea rejected on its way out.
+            # The idea did trade (the equity leg), so put that status back.
+            try:
+                with connect(self.db_path) as conn:
+                    AlphaLabRepository(conn).update_idea_status(idea_id, "traded")
+            except Exception:
+                pass
 
     def _poll_fill(self, broker, order_id: str, attempts: int = 20, delay: float = 1.5) -> dict[str, Any]:
         """Poll an order until it reaches a terminal state or attempts run out."""
@@ -1459,7 +1600,8 @@ class AlphaLabService:
         """Live paper-account portfolio for the dashboard: holdings with P&L,
         the exit plan each position is actually governed by (the same risk-config
         stop/target percentages manage_exits enforces — default profile for
-        equities, crypto profile for crypto; options follow their own lifecycle),
+        equities, crypto profile for crypto; options follow their own lifecycle
+        unless learning mode is managing them),
         and an honest ACCOUNT grade. Deliberately separate from the report card,
         which grades every scanner signal whether or not it was ever traded."""
         generated_at = datetime.now(timezone.utc).isoformat()
@@ -1475,6 +1617,7 @@ class AlphaLabService:
             crypto_config = load_config(self.risk_config_path, profile="crypto")
         except Exception:
             crypto_config = equity_config
+        learn_exits = learning.settings(self.risk_config_path) if learning.exits_active() else None
 
         with connect(self.db_path) as conn:
             open_trades = [dict(r) for r in conn.execute(
@@ -1502,7 +1645,17 @@ class AlphaLabService:
             is_crypto = "/" in symbol or (
                 symbol.endswith("USD") and symbol[:-3].isalpha() and len(symbol) <= 8)
             cfg = crypto_config if is_crypto else equity_config
-            if is_option:
+            if is_option and learn_exits:
+                # Learning mode (or its wind-down) manages option positions too.
+                option_rules = learn_exits["options"]
+                exit_plan = {"type": "stop_target",
+                             "stop_price": round(entry * (1 - option_rules["stop_loss_pct"]), 4),
+                             "target_price": round(entry * (1 + option_rules["take_profit_pct"]), 4),
+                             "stop_pct": round(option_rules["stop_loss_pct"] * 100, 2),
+                             "target_pct": round(option_rules["take_profit_pct"] * 100, 2),
+                             "note": (f"learning mode: also closed after {option_rules['max_holding_days']:g} days, "
+                                      f"or with {option_rules['close_at_dte']:g} or fewer trading days to expiry")}
+            elif is_option:
                 exit_plan = {"type": "options_lifecycle",
                              "note": "options follow their own lifecycle path (no stop/target pass)"}
             elif side == "short":
@@ -1866,7 +2019,13 @@ class AlphaLabService:
         what WOULD close (scanner_runs accounting) — zero orders.
         on: actually close breached positions via Alpaca paper (still requires
         the scheduler paper-arm switches; exits never run in a disarmed setup).
+
+        Learning mode implies on, and so does its wind-down setting: a book
+        that never closes fills its slots, blocks re-entry on every held name
+        and produces no results to learn from.
         """
+        if learning.exits_active():
+            return "on"
         value = os.getenv("ALPHALAB_EXIT_MANAGEMENT", "off").strip().lower()
         return value if value in {"off", "shadow", "on"} else "off"
 
@@ -1878,106 +2037,376 @@ class AlphaLabService:
         positions are skipped (they have their own lifecycle path). Equity
         exits only run while the market is open; crypto exits run any time.
         Every pass records scanner_runs accounting; real closes also settle
-        the matching trades rows and raise a WATCH alert.
+        the matching trade row and raise a WATCH alert.
+
+        Short positions are judged on the short's own gain or loss (a short
+        gains when price falls).
+
+        While learning mode is on or winding down, two things are added, both
+        from the config's learning block: a time limit (a position held longer
+        than max_holding_days is closed, so every trade ends with a result),
+        and exits for option positions (premium stop and target, the time
+        limit, and a close a few trading days before expiry so no contract is
+        exercised or left to expire). Option exits do not depend on whether
+        new option trades are switched on: a contract that is open is managed.
+
+        A live pass first brings the trade rows back in line with the broker
+        (see _reconcile_open_trades), so a row no position stands behind can
+        neither lend its age to a new position nor be settled at its price.
         """
         mode = self._exit_management_mode()
         if mode == "off":
             return {"status": "disabled", "mode": mode}
         equity_config = load_config(self.risk_config_path)
         crypto_config = load_config(self.risk_config_path, profile="crypto")
-        armed = (
-            os.getenv("ALPHALAB_SCHEDULER_MODE", "dry_run").strip().lower() == "paper"
-            and os.getenv("ALPHALAB_ALLOW_AUTOMATION_PAPER_TRADES", "").strip().lower() == "true"
-        )
+        armed = learning.paper_armed()
         live = mode == "on" and armed
         equity_open = self._equity_market_open()
+        learn = learning.settings(self.risk_config_path) if learning.exits_active() else None
+        today = datetime.now(timezone.utc).date()
 
         try:
-            positions = self._broker(dry_run=True).get_positions()
+            # A live pass reads the real paper account or nothing: the stand-in
+            # broker used when credentials are missing reports an empty book,
+            # and reconciling against that would retire every open trade row.
+            positions = self._broker(dry_run=not live).get_positions()
         except Exception as exc:
             return {"status": "unavailable", "error": str(exc)[:160], "mode": mode}
 
-        evaluated, decisions, closed = 0, [], []
+        open_rows = self._open_paper_trades_by_symbol()
+        held = {self._symbol_key(position.get("symbol")) for position in positions}
+        closed: list[dict[str, Any]] = []
+        waiting: set[str] = set()
+        retired = 0
+        if live:
+            waiting, retired = self._reconcile_open_trades(open_rows, held, closed)
+
+        evaluated, decisions = 0, []
         skipped: dict[str, int] = {}
+
+        def skip(reason: str) -> None:
+            skipped[reason] = skipped.get(reason, 0) + 1
+
         for position in positions:
             symbol = str(position.get("symbol") or "").upper()
-            if _OCC_SUFFIX_RE_SERVICE.search(symbol):
-                skipped["option position (own lifecycle)"] = skipped.get("option position (own lifecycle)", 0) + 1
+            key = self._symbol_key(symbol)
+            is_option = bool(_OCC_SUFFIX_RE_SERVICE.search(symbol))
+            if is_option and learn is None:
+                skip("option position (own lifecycle)")
+                continue
+            if key in waiting:
+                skip("earlier closing order still working")
                 continue
             entry = float(position.get("avg_entry_price") or 0)
             qty = float(position.get("qty") or 0)
             current = float(position.get("current_price") or 0)
             if current <= 0 and qty:
-                current = float(position.get("market_value") or 0) / qty
-            if entry <= 0 or current <= 0 or qty <= 0:
-                skipped["missing entry/price data"] = skipped.get("missing entry/price data", 0) + 1
+                # market_value carries the sign of qty, so the quotient is a
+                # positive price for shorts too; options are quoted per share.
+                current = float(position.get("market_value") or 0) / qty / (100 if is_option else 1)
+            if entry <= 0 or current <= 0 or qty == 0:
+                skip("missing entry/price data")
                 continue
             is_crypto = "/" in symbol or symbol.endswith("USD") and symbol[:-3].isalpha() and len(symbol) <= 8
             config = crypto_config if is_crypto else equity_config
             if not is_crypto and not equity_open:
-                skipped["equity exits wait for market open"] = skipped.get("equity exits wait for market open", 0) + 1
+                skip("equity exits wait for market open")
                 continue
             evaluated += 1
             change = (current - entry) / entry
-            if change <= -config.stop_loss_pct:
+            if qty < 0:
+                change = -change
+            if is_option:
+                stop_pct = learn["options"]["stop_loss_pct"]
+                target_pct = learn["options"]["take_profit_pct"]
+                hold_limit = learn["options"]["max_holding_days"]
+            else:
+                stop_pct, target_pct = config.stop_loss_pct, config.take_profit_pct
+                hold_limit = None
+                if learn:
+                    hold_limit = learn["crypto_max_holding_days"] if is_crypto else learn["max_holding_days"]
+            # The newest open row on a symbol is the one this position belongs
+            # to (only one position per symbol can be open at a time).
+            rows = open_rows.get(key) or []
+            trade = rows[0] if rows else None
+            age = self._days_since(trade.get("opened_at")) if trade else None
+            expiry = learning.option_expiry(symbol) if is_option else None
+            if change <= -stop_pct:
                 verdict = "stop_loss"
-            elif change >= config.take_profit_pct:
+            elif change >= target_pct:
                 verdict = "take_profit"
+            elif expiry is not None and learning.trading_days_until(expiry, today) <= learn["options"]["close_at_dte"]:
+                verdict = "expiry_close"
+            elif hold_limit and age is not None and age >= float(hold_limit):
+                verdict = "time_limit"
             else:
                 continue
             record = {"symbol": symbol, "verdict": verdict, "entry": round(entry, 4),
                       "current": round(current, 4), "change_pct": round(change * 100, 2),
-                      "stop_pct": config.stop_loss_pct * 100, "target_pct": config.take_profit_pct * 100,
+                      "stop_pct": stop_pct * 100, "target_pct": target_pct * 100,
                       "mode": "live" if live else "shadow"}
+            if age is not None:
+                record["held_days"] = round(age, 2)
             decisions.append(record)
             if live:
-                closed.append(self._execute_exit(symbol, current, record))
+                closed.append(self._execute_exit(symbol, current, record, trade=trade, position_qty=qty))
 
+        failed = [item for item in closed if item.get("error")]
+        pending = [item for item in closed if item.get("pending")]
+        done = len(closed) - len(failed) - len(pending)
+        note = f"mode={mode} armed={armed}; {len(decisions)} breach(es)"
+        if failed:
+            note += f"; {len(failed)} close(s) FAILED"
+        if pending:
+            note += f"; {len(pending)} close(s) not yet filled"
+        if retired:
+            note += f"; {retired} trade row(s) marked unreconciled"
         summary = self._scanner_summary(
             candidates_found=evaluated,
-            ideas_persisted=len(closed),
-            rejected=0,
+            ideas_persisted=done,
+            rejected=len(failed),
             skipped=sum(skipped.values()),
             reasons=skipped,
             dry_run=not live,
-            note=f"mode={mode} armed={armed}; {len(decisions)} breach(es)",
+            note=note,
         )
         summary["exit_decisions"] = decisions
+        summary["exit_results"] = closed
         self._record_scanner_run("exit_manager", mode, summary)
         return {"status": "ok", "mode": mode, "live": live, "evaluated": evaluated,
-                "decisions": decisions, "closed": closed}
+                "decisions": decisions, "closed": closed, "unreconciled": retired}
 
-    def _execute_exit(self, symbol: str, exit_price: float, record: dict[str, Any]) -> dict[str, Any]:
-        """Close one breached position on Alpaca paper and settle trade rows."""
-        result = {**record}
+    @staticmethod
+    def _symbol_key(symbol: Any) -> str:
+        """Broker positions say BTCUSD where trade rows say BTC/USD; compare without the slash."""
+        return str(symbol or "").upper().replace("/", "").replace("-", "")
+
+    @staticmethod
+    def _days_since(stamp: Any) -> float | None:
+        """Days since a stored timestamp (SQLite CURRENT_TIMESTAMP is UTC)."""
         try:
-            response = self._broker(dry_run=False).close_position(symbol)
-            result["order_id"] = response.get("id")
-            with connect(self.db_path) as conn:
-                repo = AlphaLabRepository(conn)
-                open_trades = [t for t in repo.list_trades(500)
-                               if str(t.get("ticker", "")).upper() == symbol
-                               and t.get("status") == "paper_open"]
-                for trade in open_trades:
-                    entry_price = float(trade.get("entry_price") or record["entry"])
-                    quantity = float(trade.get("quantity") or 0)
-                    realized = round((exit_price - entry_price) * quantity, 4)
-                    repo.close_trade(int(trade["id"]), exit_price, realized, "closed")
-                result["trades_settled"] = len(open_trades)
-            try:
-                self.notifications.notify_event(
-                    "WATCH",
-                    f"Exit executed: {symbol} {record['verdict']}",
-                    f"{symbol} closed at {record['change_pct']:+.2f}% vs entry "
-                    f"({record['verdict'].replace('_', ' ')}). Paper order submitted.",
-                    source="exit-manager",
-                    dedup_key=f"exit:{symbol}:{record['verdict']}",
-                )
-            except Exception:
-                pass
+            opened = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        if opened.tzinfo is None:
+            opened = opened.replace(tzinfo=timezone.utc)
+        return max(0.0, (datetime.now(timezone.utc) - opened).total_seconds() / 86400.0)
+
+    def _open_paper_trades_by_symbol(self) -> dict[str, list[dict[str, Any]]]:
+        """Open paper trade rows grouped by symbol, newest first within each."""
+        with connect(self.db_path) as conn:
+            rows = AlphaLabRepository(conn).list_open_paper_trades()
+        grouped: dict[str, list[dict[str, Any]]] = {}
+        for row in rows:
+            grouped.setdefault(self._symbol_key(row.get("ticker")), []).append(row)
+        return grouped
+
+    def _reconcile_open_trades(
+        self,
+        open_rows: dict[str, list[dict[str, Any]]],
+        held: set[str],
+        closed: list[dict[str, Any]],
+    ) -> tuple[set[str], int]:
+        """Bring open trade rows back in line with the broker before exits are judged.
+
+        Three cases, per open row:
+
+        * It has a closing order from an earlier pass. If that order has now
+          filled, the row is settled at the real fill. If the order is still
+          working, the symbol is left alone this pass.
+        * It is not the newest open row on its symbol. Only one position per
+          symbol can be open, so the row is left over from a position that is
+          gone. It is marked unreconciled.
+        * It is the newest row but the broker holds no such position, and has
+          not for longer than the grace period (closed by hand, an entry that
+          never filled, an expired contract). It is marked unreconciled.
+
+        An unreconciled row keeps no result, because its real one is unknown.
+        Settled rows are removed from ``open_rows`` and reported in ``closed``.
+        Returns the symbols still waiting on a closing order, and how many
+        rows were marked unreconciled.
+        """
+        waiting: set[str] = set()
+        retired = 0
+        broker = None
+        grace_days = _UNRECONCILED_GRACE_MINUTES / 1440.0
+        for key in list(open_rows):
+            keep: list[dict[str, Any]] = []
+            for index, row in enumerate(open_rows[key]):
+                trade_id = int(row["id"])
+                with connect(self.db_path) as conn:
+                    order_id = AlphaLabRepository(conn).exit_order_id_for_trade(trade_id)
+                if order_id:
+                    try:
+                        broker = broker or self._broker(dry_run=False)
+                        order = broker.get_order(order_id)
+                    except Exception:
+                        # Cannot tell whether it filled: do nothing with this
+                        # symbol until the broker answers.
+                        waiting.add(key)
+                        keep.append(row)
+                        continue
+                    status = str(order.get("status") or "").lower()
+                    if status == "filled":
+                        closed.append(self._settle_from_exit_order(row, order))
+                        continue
+                    if status in _ORDER_WORKING_STATES:
+                        waiting.add(key)
+                        keep.append(row)
+                        continue
+                age = self._days_since(row.get("opened_at"))
+                gone = key not in held and (age is None or age >= grace_days)
+                if index > 0 or gone:
+                    with connect(self.db_path) as conn:
+                        AlphaLabRepository(conn).mark_trade_unreconciled(trade_id)
+                    retired += 1
+                    continue
+                keep.append(row)
+            if keep:
+                open_rows[key] = keep
+            else:
+                open_rows.pop(key, None)
+        return waiting, retired
+
+    def _settle_from_exit_order(self, trade: dict[str, Any], order: dict[str, Any]) -> dict[str, Any]:
+        """Settle a trade row from a closing order that filled after its own pass."""
+        symbol = str(trade.get("contract_symbol") or trade.get("ticker") or "")
+        result: dict[str, Any] = {"symbol": symbol, "verdict": "earlier_exit_filled",
+                                  "order_id": order.get("id"), "trades_settled": 0}
+        exit_price = self._submitted_price(order)
+        entry_price = float(trade.get("entry_price") or 0)
+        try:
+            quantity = abs(float(order.get("filled_qty") or 0))
+        except (TypeError, ValueError):
+            quantity = 0.0
+        with connect(self.db_path) as conn:
+            repo = AlphaLabRepository(conn)
+            if not exit_price or entry_price <= 0 or quantity <= 0:
+                repo.mark_trade_unreconciled(int(trade["id"]))
+                result["error"] = "closing order filled but its price or size is missing; row marked unreconciled"
+                return result
+            # A sell closes a long; a buy closes a short.
+            direction = -1 if str(order.get("side") or "").lower() == "buy" else 1
+            multiplier = 100 if _OCC_SUFFIX_RE_SERVICE.search(symbol.upper()) else 1
+            realized = round((exit_price - entry_price) * quantity * multiplier * direction, 4)
+            repo.close_trade(int(trade["id"]), exit_price, realized, "closed")
+        result.update({"exit_fill": exit_price, "trades_settled": 1, "realized_pl": realized})
+        try:
+            self.notifications.notify_event(
+                "WATCH",
+                f"Exit executed: {symbol} (filled after its pass)",
+                f"The closing order for {symbol} has filled at {exit_price}. Paper trade settled.",
+                source="exit-manager",
+                dedup_key=f"exit:{symbol}:late-fill:{order.get('id')}",
+            )
+        except Exception:
+            pass
+        return result
+
+    def _execute_exit(
+        self,
+        symbol: str,
+        exit_price: float,
+        record: dict[str, Any],
+        trade: dict[str, Any] | None = None,
+        position_qty: float = 0.0,
+    ) -> dict[str, Any]:
+        """Close one breached position on Alpaca paper and settle its trade row.
+
+        The row is settled only once the closing order is known to have
+        filled, and at the fill price. Entry price, size and direction come
+        from the broker's own position, which is the truth for what was held
+        (the row's entry may be a pre-trade quote, or missing). A closing
+        order that has not filled yet is recorded against the row and picked
+        up by the next pass. A close that fails raises an alert.
+        """
+        result = {**record, "trades_settled": 0}
+        try:
+            broker = self._broker(dry_run=False)
+            response = broker.close_position(symbol) or {}
         except Exception as exc:
             result["error"] = str(exc)[:160]
+            self._alert_exit_failure(symbol, record, result["error"])
+            return result
+        order_id = response.get("id")
+        result["order_id"] = order_id
+        order_status, fill = "filled", self._submitted_price(response)
+        if order_id and hasattr(broker, "get_order"):
+            try:
+                order = self._poll_fill(broker, order_id, attempts=5, delay=1.0)
+            except Exception:
+                order = {}
+            order_status = str(order.get("status") or "unknown").lower()
+            fill = self._submitted_price(order) if order_status == "filled" else None
+        entry_price = float(record.get("entry") or 0)
+        try:
+            with connect(self.db_path) as conn:
+                repo = AlphaLabRepository(conn)
+                if trade is not None:
+                    if order_id:
+                        repo.create_order({
+                            "trade_id": int(trade["id"]),
+                            "alpaca_order_id": order_id,
+                            "ticker": symbol,
+                            "side": "buy" if position_qty < 0 else "sell",
+                            "payload": {"close_position": symbol, "verdict": record.get("verdict")},
+                            "response": response,
+                            "status": "exit_submitted",
+                            "dry_run": False,
+                        })
+                    if entry_price > 0:
+                        repo.record_fill(int(trade["id"]), entry_price, "paper_open")
+                if order_status != "filled":
+                    if order_status in _ORDER_WORKING_STATES or order_status == "unknown":
+                        result["pending"] = True
+                        result["order_status"] = order_status
+                    else:
+                        result["error"] = f"closing order ended {order_status}; position is still open"
+                        self._alert_exit_failure(symbol, record, result["error"])
+                    return result
+                if fill:
+                    exit_price = fill
+                    result["exit_fill"] = fill
+                if trade is not None and entry_price > 0:
+                    quantity = abs(float(position_qty or 0))
+                    if quantity <= 0:
+                        quantity = float(trade.get("contracts") or trade.get("quantity") or 0)
+                    direction = -1 if position_qty < 0 else 1
+                    multiplier = 100 if _OCC_SUFFIX_RE_SERVICE.search(symbol.upper()) else 1
+                    realized = round((exit_price - entry_price) * quantity * multiplier * direction, 4)
+                    repo.close_trade(int(trade["id"]), exit_price, realized, "closed")
+                    result["trades_settled"] = 1
+                    result["realized_pl"] = realized
+        except Exception as exc:
+            result["error"] = f"position closed but the trade row was not settled: {str(exc)[:120]}"
+            self._alert_exit_failure(symbol, record, result["error"])
+            return result
+        try:
+            self.notifications.notify_event(
+                "WATCH",
+                f"Exit executed: {symbol} {record['verdict']}",
+                f"{symbol} closed at {record['change_pct']:+.2f}% vs entry "
+                f"({record['verdict'].replace('_', ' ')}). Paper order submitted.",
+                source="exit-manager",
+                dedup_key=f"exit:{symbol}:{record['verdict']}",
+            )
+        except Exception:
+            pass
         return result
+
+    def _alert_exit_failure(self, symbol: str, record: dict[str, Any], detail: str) -> None:
+        """A stop, target or expiry close that did not happen must not be silent."""
+        try:
+            self.notifications.notify_event(
+                "WATCH",
+                f"Exit FAILED: {symbol} {record.get('verdict', '')}".strip(),
+                f"{symbol} should have been closed ({str(record.get('verdict', '')).replace('_', ' ')}) "
+                f"but was not: {detail}",
+                source="exit-manager",
+                dedup_key=f"exit-failed:{symbol}",
+            )
+        except Exception:
+            pass
 
     def _paper_order_eligibility_error(self, decision: dict[str, Any]) -> dict[str, Any] | None:
         alpha = decision.get("alpha") or {}
@@ -2020,6 +2449,9 @@ class AlphaLabService:
         response = result.get("order_response") or {}
         context = self._execution_context(dry_run)
         payload_for_log = {**order_payload, "_execution": context}
+        leg = _ATTEMPT_LEG.get()
+        if leg:
+            payload_for_log["_leg"] = leg
         # Structured gate telemetry (when the attempt reached the decision
         # engine): every gate evaluated with observed value vs threshold, the
         # first gate that rejected, and the broker/config state the gates read.
@@ -2055,12 +2487,15 @@ class AlphaLabService:
     def _execution_context(self, dry_run: bool) -> dict[str, Any]:
         base_url = os.getenv("ALPACA_PAPER_BASE_URL", "").strip()
         mode = "paper" if base_url == "https://paper-api.alpaca.markets" else "unknown"
-        return {
+        context = {
             "dry_run": bool(dry_run),
             "alpaca_mode": mode,
             "alpaca_base_url": base_url or "unset",
             "paper_endpoint": base_url == "https://paper-api.alpaca.markets",
         }
+        if learning.applies(dry_run):
+            context["learning_mode"] = True
+        return context
 
     def _submitted_price(self, response: dict[str, Any]) -> float | None:
         for key in ("filled_avg_price", "submitted_price", "limit_price"):
@@ -2206,27 +2641,32 @@ class AlphaLabService:
         return "open"
 
     def _paper_execution_approval_error(self, idea_id: int, as_option: bool = False) -> dict[str, Any] | None:
-        """Approval gate for paper execution.
+        """The approval gate's refusal for a paper order, or None when it may proceed."""
+        return self._paper_execution_approval_check(idea_id, as_option=as_option)[0]
+
+    def _paper_execution_approval_check(
+        self, idea_id: int, as_option: bool = False,
+    ) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+        """Approval gate for paper execution: (refusal or None, gate record).
 
         Scope (human-decided 2026-07-08): equity/crypto paper-learning stays
         unattended when ALPHALAB_REQUIRE_PAPER_APPROVAL=false, but OPTION
         orders always require human sign-off (push + Approvals UI) unless the
         operator explicitly sets ALPHALAB_REQUIRE_OPTION_APPROVAL=false.
         Option orders therefore skip the analyst-assisted/crypto scoping below.
+
+        An idea a reviewer rejected, or let expire, is refused first, whatever
+        kind of idea it is and whatever else is switched on.
         """
+        cleared = self._approval_gate_record(True, "approved_or_not_required", "")
         with connect(self.db_path) as conn:
             repo = AlphaLabRepository(conn)
             explanation = repo.get_trade_explanation(idea_id)
             idea = repo.get_idea(idea_id)
             asset_type = str(idea.get("asset_type", "equity"))
             is_option_order = as_option or asset_type == "option"
-            if not is_option_order and (
-                not explanation or (not explanation.get("analyst_assisted") and asset_type != "crypto")
-            ):
-                return None
             status = repo.approval_status_for_idea(idea_id)
             if status in {"rejected", "expired"}:
-                idea = repo.get_idea(idea_id)
                 reason = f"LLM-assisted signal was {status}; no Alpaca paper order was placed."
                 return {
                     "accepted": False,
@@ -2239,14 +2679,29 @@ class AlphaLabService:
                     "order_response": {"submitted": False, "message": "No Alpaca paper order was placed."},
                     "gate_results": [self._approval_gate_record(False, status, reason)],
                     "first_failed_gate": "human_approval",
-                }
+                }, cleared
+            if not is_option_order and (
+                not explanation or (not explanation.get("analyst_assisted") and asset_type != "crypto")
+            ):
+                return None, cleared
             approval_required = self._paper_approval_required() or (
                 is_option_order and self._option_approval_required()
             )
             if not approval_required:
-                return None
+                return None, cleared
             if status == "approved":
-                return None
+                return None, cleared
+            # Learning mode, armed, is the operator's standing instruction to
+            # trade the paper account unattended, options included, so the
+            # sign-off is recorded as not given and not enforced. It does not
+            # reopen an idea a reviewer has ever turned down: regenerating an
+            # explanation puts such an idea back to needs_review, and that
+            # idea still waits for a human.
+            if learning.applies(dry_run=False) and not repo.idea_was_refused_by_reviewer(idea_id):
+                record = self._approval_gate_record(
+                    False, status or "pending", "learning mode: placed without sign-off")
+                record["enforced"] = False
+                return None, record
             # Make the blocked idea actually approvable: ideas that never
             # entered review at creation (plain equity ideas hitting the
             # option-approval rule) get queued now, so the push notification
@@ -2268,7 +2723,7 @@ class AlphaLabService:
                 "order_response": {"submitted": False, "message": "No Alpaca paper order was placed."},
                 "gate_results": [self._approval_gate_record(False, status or "pending", reason)],
                 "first_failed_gate": "human_approval",
-            }
+            }, cleared
 
     @staticmethod
     def _approval_gate_record(passed: bool, status: str, detail: str) -> dict[str, Any]:
@@ -2333,10 +2788,22 @@ class AlphaLabService:
             }
         )
 
-    def _select_option_contract(self, idea: dict[str, Any]) -> dict[str, Any]:
+    def _select_option_contract(self, idea: dict[str, Any], learning_rules: bool = False) -> dict[str, Any]:
         # Phase-1: nearest-expiry ATM call (bullish) / put (bearish) on the
         # underlying. Raises OptionSelectionError if nothing passes the liquidity
         # guards; place_trade turns that into a clean "no_option_contract" result.
+        if learning_rules and learning.feature_enabled("options") and idea.get("id") is not None:
+            # Learning mode rotates through the configured option styles
+            # (expiry window and distance out of the money) by idea number.
+            style = learning.option_style_for(int(idea["id"]), self.risk_config_path)
+            selection = select_atm_contract(
+                idea["ticker"], idea["bias"],
+                min_dte=int(style.get("min_dte", 7)),
+                max_dte=int(style.get("max_dte", 14)),
+                otm_pct=float(style.get("otm_pct", 0.0)),
+            )
+            selection["style"] = style["name"]
+            return selection
         return select_atm_contract(idea["ticker"], idea["bias"])
 
 

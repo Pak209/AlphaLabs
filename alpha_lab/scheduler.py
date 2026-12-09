@@ -6,6 +6,7 @@ from apscheduler.schedulers.blocking import BlockingScheduler
 
 from paper_trader.inbox_processor import process_inbox
 
+from . import learning
 from .env import load_dotenv
 from .service import AlphaLabService
 
@@ -67,6 +68,12 @@ def scheduler_safety_status() -> dict[str, object]:
         "paper_trades_can_be_triggered_by_scheduler": paper_trades_can_be_triggered_by_scheduler,
         "safe_stabilization_mode": safe_stabilization_mode,
         "recommendation": recommendation,
+        # Learning mode (docs/LEARNING_MODE.md) widens what an armed scheduler
+        # trades on paper. It arms nothing by itself: with the two switches
+        # above unset it only previews decisions.
+        "learning_mode": learning.learning_mode(),
+        "learning_mode_places_orders": learning.learning_mode() and paper_trades_can_be_triggered_by_scheduler,
+        "learning_exits_active": learning.exits_active(),
     }
 
 
@@ -125,6 +132,9 @@ def build_scheduler(service: AlphaLabService | None = None) -> BlockingScheduler
     # Crypto trades around the clock, so this scanner is deliberately independent
     # from equity market hours. It is hard-wired to dry-run/log only; it never
     # follows scheduler paper mode and never submits Alpaca paper orders.
+    # The one exception is learning mode (ALPHALAB_LEARNING_MODE=on with both
+    # arming switches set), decided inside poll_crypto_24_7 on each run. The
+    # job id keeps its "dry_run" name because run history is keyed on it.
     scheduler.add_job(lambda: service.poll_crypto_24_7(), "cron", day_of_week="mon-sun", hour="0-23", minute="*/30", id="crypto_24_7_dry_run")
     scheduler.add_job(lambda: service.generate_and_save_market_briefing(live_catalysts=True), "cron", day_of_week="sat,sun", hour="6,12,18", minute=0)
     scheduler.add_job(lambda: service.evaluate_pending_signals(limit=500), "cron", day_of_week="sat,sun", hour=18, minute=10)
@@ -156,6 +166,10 @@ def start() -> None:
     load_dotenv()
     mode = automation_mode()
     banner = "PAPER ORDERS ENABLED" if mode == "paper" else "dry-run only — NO orders placed"
+    if learning.learning_mode():
+        banner += "; LEARNING MODE ON" + ("" if learning.paper_armed() else " (not armed: preview only)")
+    elif learning.exits_active():
+        banner += "; LEARNING MODE WINDING DOWN (exits only, no new learning trades)"
     service = AlphaLabService()
     # Stamp an immediate heartbeat at boot so the status command shows liveness
     # without waiting for the first 5-minute cron tick, and log the resolved DB

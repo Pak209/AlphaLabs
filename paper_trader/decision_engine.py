@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import re
 
 from datetime import datetime, timezone
@@ -256,10 +257,12 @@ def evaluate_signal(
 
     side = "buy" if signal.bias == "bullish" else "sell"
     # Alpaca rejects "day" for crypto (422 invalid crypto time_in_force); crypto requires "gtc".
-    if signal.asset_type == "crypto":
-        time_in_force = "gtc"
-    else:
-        time_in_force = "day" if signal.timeframe == "intraday" else "gtc"
+    # Equity is the reverse: a notional (fractional) order is only accepted
+    # with "day" (422 otherwise), so a swing idea sized by notional could never
+    # be placed with "gtc". These are market orders sent while the market is
+    # open and fill at once, so "day" changes nothing about how long a
+    # position is held.
+    time_in_force = "gtc" if signal.asset_type == "crypto" else "day"
     order_payload: dict[str, Any] = {
         "symbol": signal.ticker,
         "side": side,
@@ -277,8 +280,17 @@ def evaluate_signal(
         ):
             return Decision(False, "reject", ["latest price is required for paper short sizing"], signal, alpha=alpha,
                             gate_results=trace.records, gate_context=gate_context)
-        qty = round(notional / price, 4)
-        order_payload["qty"] = qty
+        # Alpaca refuses to sell fractional shares short (422), so a short is
+        # sized in whole shares, rounded down: it never exceeds the budget.
+        qty = float(math.floor(notional / price))
+        if not trace.check(
+            "short_whole_share", qty >= 1,
+            observed=round(notional / price, 4), threshold=1, comparator=">=", stage="sizing",
+            fail_reason="per-trade budget is below one whole share; shorts cannot be fractional",
+        ):
+            return Decision(False, "reject", ["per-trade budget is below one whole share; shorts cannot be fractional"],
+                            signal, alpha=alpha, gate_results=trace.records, gate_context=gate_context)
+        order_payload["qty"] = int(qty)  # a whole number on the wire, never 3.0
     else:
         order_payload["notional"] = round(notional, 2)
 

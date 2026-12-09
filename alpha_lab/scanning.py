@@ -60,14 +60,18 @@ def crypto_scanner_summary(
     reasons: dict[str, int],
     signal_logs: list[dict[str, Any]],
     note: str = "",
+    paper_orders_allowed: bool = False,
 ) -> dict[str, Any]:
+    # paper_orders_allowed is True only when learning mode is on and the
+    # scheduler is armed (docs/LEARNING_MODE.md). The default reproduces the
+    # standing dry-run-only scanner exactly.
     summary = scanner_summary(
         candidates_found=candidates_found,
         ideas_persisted=ideas_persisted,
         rejected=rejected,
         skipped=skipped,
         reasons=reasons,
-        dry_run=True,
+        dry_run=not paper_orders_allowed,
         note=note,
     )
     summary.update(
@@ -77,8 +81,8 @@ def crypto_scanner_summary(
             "cooldown_minutes": CRYPTO_SCAN_COOLDOWN_MINUTES,
             "max_simulated_crypto_ideas_per_day": MAX_SIMULATED_CRYPTO_IDEAS_PER_DAY,
             "safety_gates": {
-                "dry_run_only": True,
-                "paper_orders_allowed": False,
+                "dry_run_only": not paper_orders_allowed,
+                "paper_orders_allowed": bool(paper_orders_allowed),
                 "no_shorts": True,
                 "no_leverage": True,
                 "duplicate_open_position_check": True,

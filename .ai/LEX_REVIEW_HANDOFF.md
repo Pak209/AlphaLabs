@@ -40,6 +40,7 @@ _Last updated: 2026-07-02_
 3. Options arming PR after ≥5 shadow sessions; PR-C (LEAPS DTE param) after that.
 4. Phase 2 refactors complete through PR8 (service.py 2,459→2,010); scanning Tier B / delegate cleanup needs Codex coordination.
 5. Backtest M0 (bar cache + config snapshots) remains the standing five-year-review priority.
+6. **Added 2026-12-09 (rest of this snapshot is still the 2026-07-09 one and was not re-verified):** two branches are pushed and NOT merged or deployed — `feat/strategy-lab-exp-0002` (offline strategy lab; EXP-0002 reported) and `feat/learning-mode` (operator switch `ALPHALAB_LEARNING_MODE`, default off; see docs/LEARNING_MODE.md). Merge, deploy and any `.env` change are the human's.
 
 ### Contracts to respect (see docs/ENGINEERING_HANDBOOK.md — required reading)
 Evidence→shadow→approval for ANY behavior change; never-loosen list; append-only journal via the helper; gate names/reason strings are frozen telemetry contract; deploys always verified via diagnose script.
@@ -4751,3 +4752,55 @@ Committed and pushed the strategy lab work to branch feat/strategy-lab-exp-0002 
 
 ### Next Recommended Task
 Human: decide the EXP-0002 verdict against its decision rule, and whether to open a PR from feat/strategy-lab-exp-0002
+
+
+## 2026-12-09 12:31 PT — Claude
+
+Branch: feat/learning-mode
+Commit: none
+Working Tree: modified
+
+### Summary
+Learning mode added on branch feat/learning-mode (NOT merged, NOT deployed, .env untouched). Human-directed loosening: the operator asked on 2026-12-09 for the paper account to trade as widely as possible so strategies can be measured. One switch, ALPHALAB_LEARNING_MODE (off default | on | wind_down). On AND scheduler armed: learning risk profiles (confidence 0.60, $500 or 1% per trade, 116 tickers, 60 orders/day, 80 positions), alpha gate and human approval recorded but not enforced, lower radar floor (tagged 'learning funnel'), crypto 24/7 scanner places paper orders, each accepted directional equity trade also buys one option contract (two rotating styles), exits implied on with time limits and option exits. On but NOT armed: real orders meet the standing gates; only previews use learning rules. Never changed: paper-only endpoint check, arming rule, rejected/expired ideas, drawdown stop, size/position/daily caps. Also fixes defects that apply with the switch off: equity market orders sent as day (notional+gtc is refused by Alpaca), shorts sized in whole shares (new short_whole_share gate), stock price read from the market-data host first, order_submitted audit event now written so max_trades_per_day binds (account-wide count), rejected/expired check now covers plain equity ideas, exit pass settles rows only on a real fill using the broker position's entry/size/sign, records closing orders, alerts on failed closes, and marks open rows with no broker position 'unreconciled'. An independent review found 17 defects in the first draft (incl. learning rules reaching unarmed manual orders); all were fixed before this commit. Docs: docs/LEARNING_MODE.md. Results report: python -m research.learning_report.
+
+### Files Modified
+- alpha_lab/learning.py
+- alpha_lab/service.py
+- alpha_lab/repository.py
+- alpha_lab/catalysts.py
+- alpha_lab/scanning.py
+- alpha_lab/options_selector.py
+- alpha_lab/scheduler.py
+- alpha_lab/routers/ops.py
+- alpha_lab/outcomes.py
+- alpha_lab/attribution.py
+- alpha_lab/config.example.json
+- ops
+- paper_trader/config.py
+- paper_trader/decision_engine.py
+- paper_trader/alpaca_client.py
+- research/learning_report.py
+- docs/LEARNING_MODE.md
+- alpha_lab/tests/test_learning_mode.py
+- research/tests/test_learning_report.py
+- paper_trader/tests/test_decision_engine.py
+- paper_trader/tests/test_alpaca_safety.py
+
+### Commands / Tests Run
+- python3 -m pytest alpha_lab/tests paper_trader/tests research/tests -q (Python 3.13 container)
+- same suite on Python 3.9.25 (the runtime's minor version)
+- zsh -n ops
+
+### Results
+- Python 3.9: 798 passed, 3 skipped, 0 failed. Python 3.13: 797 passed, 3 skipped, 1 failed (test_route_manifest_is_frozen; fails identically on the base commit in that container, FastAPI version difference, unrelated).
+- Existing characterization, golden, options and exit-management tests pass without edits; new behaviour is covered by 79 tests in test_learning_mode.py plus additions to the decision-engine, Alpaca-client and report tests.
+
+### Risks / Blockers
+- Nothing was run against the real Alpaca paper API; every test uses a simulated broker. Order shapes follow Alpaca's published rules. Watch the first armed session for rejected orders and 'Exit FAILED' alerts.
+- First armed exit pass after enabling: positions older than the time limit are closed, and open trade rows with no broker position are marked 'unreconciled' (status change on existing rows, no result recorded).
+- Standing-mode behaviour changes (tightening or record fixes) ship with this branch even if the switch stays off: daily order cap now binds at 10 account-wide, rejected plain-equity ideas are refused, exit pass settlement rules. Listed in docs/LEARNING_MODE.md.
+- A second review pass limited to the fixes was still running when this entry was written; any follow-up lands as a later entry.
+- Mac mini runtime state not verified from this session (no access); last runtime entry before today is 2026-08-05.
+
+### Next Recommended Task
+Human: review and merge feat/learning-mode, add ALPHALAB_LEARNING_MODE=on to .env, run ./scripts/deploy_mini.sh, confirm with ./ops safety-status. After ~30 closed trades per group, read python -m research.learning_report.

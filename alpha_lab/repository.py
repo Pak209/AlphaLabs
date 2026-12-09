@@ -415,6 +415,7 @@ class AlphaLabRepository:
                 "error_message",
                 "crypto_signal_logs",
                 "exit_decisions",
+                "exit_results",
                 "safety_gates",
                 "allowlist",
                 "cooldown_minutes",
@@ -700,6 +701,18 @@ class AlphaLabRepository:
         )
         self.conn.commit()
         return self.get_idea(idea_id)
+
+    def idea_was_refused_by_reviewer(self, idea_id: int) -> bool:
+        """True when a reviewer has ever rejected this idea or let it expire.
+
+        Reads the decision history, not the queue's current status, so a
+        refusal still counts after the idea is put back up for review.
+        """
+        row = self.conn.execute(
+            "SELECT 1 FROM approval_decisions WHERE idea_id = ? AND decision IN ('rejected', 'expired') LIMIT 1",
+            (idea_id,),
+        ).fetchone()
+        return row is not None
 
     def approval_status_for_idea(self, idea_id: int) -> str:
         row = self.conn.execute("SELECT status FROM approval_queue WHERE idea_id = ?", (idea_id,)).fetchone()
@@ -1008,6 +1021,37 @@ class AlphaLabRepository:
     def list_trades(self, limit: int = 100) -> list[dict[str, Any]]:
         rows = self.conn.execute("SELECT * FROM trades ORDER BY datetime(opened_at) DESC LIMIT ?", (limit,)).fetchall()
         return [dict(row) for row in rows]
+
+    def list_open_paper_trades(self) -> list[dict[str, Any]]:
+        """Every open paper trade (never dry-run rows), newest first, no limit."""
+        rows = self.conn.execute(
+            "SELECT * FROM trades WHERE status = 'paper_open' AND dry_run = 0 "
+            "ORDER BY datetime(opened_at) DESC, id DESC"
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def exit_order_id_for_trade(self, trade_id: int) -> str | None:
+        """The most recent closing order recorded for a trade, if any."""
+        row = self.conn.execute(
+            "SELECT alpaca_order_id FROM orders WHERE trade_id = ? AND status = 'exit_submitted' "
+            "ORDER BY id DESC LIMIT 1",
+            (trade_id,),
+        ).fetchone()
+        return str(row["alpaca_order_id"]) if row and row["alpaca_order_id"] else None
+
+    def mark_trade_unreconciled(self, trade_id: int) -> None:
+        """Retire an open trade row that no broker position stands behind.
+
+        The row keeps no result (its real outcome is unknown), so it is left
+        out of every profit-and-loss figure instead of being settled at a
+        price that was never its own.
+        """
+        self.conn.execute(
+            "UPDATE trades SET status = 'unreconciled', realized_pl = NULL, unrealized_pl = 0, "
+            "closed_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'paper_open'",
+            (trade_id,),
+        )
+        self.conn.commit()
 
     def get_trade(self, trade_id: int) -> dict[str, Any]:
         row = self.conn.execute("SELECT * FROM trades WHERE id = ?", (trade_id,)).fetchone()

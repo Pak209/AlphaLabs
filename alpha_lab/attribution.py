@@ -256,6 +256,8 @@ def gate_regret_report(db_path: str | None = None) -> dict[str, Any]:
             payload = json.loads(row.get("payload_json") or "{}")
         except (TypeError, ValueError):
             payload = {}
+        if payload.get("_leg") == "paired_option":
+            continue   # learning mode's option leg; the idea's own attempt is the equity one
         if not isinstance(payload.get("_gates"), list):
             legacy_rows += 1
             continue
