@@ -4942,3 +4942,34 @@ Learning mode follow-up after a second independent review of commit 54ae607. Clo
 
 ### Next Recommended Task
 Human: review and merge feat/learning-mode, then on the Mac mini set ALPHALAB_LEARNING_MODE=on in the env file, run ./scripts/deploy_mini.sh, and confirm with ./ops safety-status. Watch the first session, then read python -m research.learning_report after about a week.
+
+
+## 2026-12-09 23:45 PT — Claude
+
+Branch: chore/merge-py312-lock
+Commit: b877ccc
+Working Tree: clean
+
+### Summary
+Branch reconciliation at the operator's direction. PR #56 (strategy lab + learning mode) was merged into main (merge commit 0378708). The operator then tried the deploy on the Mac mini: deploy_mini.sh aborted because the checkout was on feat/watchlist-50-rotating-coverage, and that branch held one unpushed commit (ed2ea82: requirements.lock regenerated on Python 3.12 with security updates, route-manifest test helper fix, three journal entries). The operator pushed it; this change merges it into main. The journal conflict was resolved by keeping every entry from both sides in time order; no entry was dropped or edited. Current State Summary item 6 refreshed. The operator added the learning-mode switch (set to on) to the env file on the Mac mini; it has no effect until main is deployed. Nothing is deployed yet and no service was restarted.
+
+### Files Modified
+- .ai/LEX_REVIEW_HANDOFF.md
+- requirements.lock
+- alpha_lab/tests/test_api_route_manifest.py
+
+### Commands / Tests Run
+- git merge --no-ff ed2ea82 on a branch cut from origin/main (0378708)
+- python3.12 venv from requirements.lock (fastapi 0.161.1, starlette 1.9.0, pytest 9.1.1): python -m pytest alpha_lab/tests paper_trader/tests research/tests -q
+
+### Results
+- Python 3.12.3 with the locked package set: 819 passed, 0 failed, 0 skipped. This is the first run of the learning-mode code on the Mac mini's Python minor version and package versions; earlier runs were on 3.9 and 3.13.
+- Journal after merge: 165 entries, none missing from either side, no duplicates, both appended tails preserved verbatim.
+
+### Risks / Blockers
+- Not deployed. The Mac mini still runs the code from feat/watchlist-50-rotating-coverage until the operator switches to main and runs the deploy script.
+- The 2026-10-22 entries record the scheduler as paper mode with automation armed. If unchanged, the deploy starts wide paper trading at once because the learning-mode switch is already in the env file.
+- Learning mode has still not run against the real Alpaca paper API.
+
+### Next Recommended Task
+Human, on the Mac mini: git switch main, then ./scripts/deploy_mini.sh, then .venv/bin/python -m alpha_lab.learning to confirm the mode reads on and armed. Watch the first session for rejected orders and Exit FAILED alerts.
