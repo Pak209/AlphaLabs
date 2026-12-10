@@ -29,12 +29,26 @@ def make_client(tmp_path: Path) -> TestClient:
     return TestClient(create_app(lab))
 
 
+def _api_routes(routes, prefix: str = ""):
+    # FastAPI >= 0.16x keeps each include_router() target as one wrapper
+    # entry (with .original_router) instead of flattening its routes into
+    # app.routes; walk into those so the manifest still sees every endpoint.
+    for route in routes:
+        if isinstance(route, APIRoute):
+            yield prefix + route.path, route
+        elif getattr(route, "original_router", None) is not None:
+            context = getattr(route, "include_context", None)
+            yield from _api_routes(
+                route.original_router.routes,
+                prefix + getattr(context, "prefix", ""),
+            )
+
+
 def current_manifest(app) -> list[str]:
     entries = []
-    for route in app.routes:
-        if isinstance(route, APIRoute):
-            for method in sorted(route.methods - {"HEAD", "OPTIONS"}):
-                entries.append(f"{method} {route.path}")
+    for path, route in _api_routes(app.routes):
+        for method in sorted(route.methods - {"HEAD", "OPTIONS"}):
+            entries.append(f"{method} {path}")
     return sorted(entries)
 
 
