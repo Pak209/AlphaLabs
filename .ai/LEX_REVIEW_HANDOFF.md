@@ -40,6 +40,7 @@ _Last updated: 2026-07-02_
 3. Options arming PR after ≥5 shadow sessions; PR-C (LEAPS DTE param) after that.
 4. Phase 2 refactors complete through PR8 (service.py 2,459→2,010); scanning Tier B / delegate cleanup needs Codex coordination.
 5. Backtest M0 (bar cache + config snapshots) remains the standing five-year-review priority.
+6. **Added 2026-12-09 (rest of this snapshot is still the 2026-07-09 one and was not re-verified):** two branches are pushed and NOT merged or deployed — `feat/strategy-lab-exp-0002` (offline strategy lab; EXP-0002 reported) and `feat/learning-mode` (operator switch `ALPHALAB_LEARNING_MODE`, default off; see docs/LEARNING_MODE.md). Merge, deploy and any `.env` change are the human's.
 
 ### Contracts to respect (see docs/ENGINEERING_HANDBOOK.md — required reading)
 Evidence→shadow→approval for ANY behavior change; never-loosen list; append-only journal via the helper; gate names/reason strings are frozen telemetry contract; deploys always verified via diagnose script.
@@ -4690,3 +4691,155 @@ Rare-earth/magnet chokepoint theme wired (PR #54) off a 16-agent web-sourced res
 
 ### Next Recommended Task
 Human: merge PR #54 + deploy; decide on the CATALYST_WATCHLIST expansion (7 names, needs .env edit + scheduler restart). Watch 2026-11-10 (China truce expiry) as the scheduled sector catalyst.
+
+
+## 2026-12-09 11:14 PT — Claude
+
+Branch: feat/strategy-lab-exp-0002
+Commit: none
+Working Tree: modified
+
+### Summary
+Strategy lab added under research/ (Class D lane: offline, stdlib only, no runtime imports) and EXP-0002 pre-registered, then run: does routinely buying cheap, roughly five-week SPY calls have positive expectancy after costs? Built in a cloud session against origin/main 0a5a0bb. The runner on the mini was NOT inspected (no machine access from that session), so runtime state since the 2026-08-05 entry is unknown. Result on ten years of public S&P 500 and VIX closes (FRED, 2016-12-12 to 2026-12-08, 2511 sessions, 96 non-overlapping trades), with entry prices modeled across a pre-registered implied-vol band: NO band variant meets the decision rule. Central assumption: 91.7% of trades lost money, 3.1% exited at 5x or more, mean net return -49.7% (95% interval -91.9% to -7.5%), 2 of 11 calendar years positive, longest losing streak 24. Most generous assumption: mean +24.9% with interval -58.5% to +108.2% (not distinguishable from zero), 87.5% lost money. The sign of the average flips inside the band, so modeled prices cannot settle the average; recorded option quotes are the required next rung. Model-free: the index rose 7% or more over 26 sessions on 7.8% of start days in a decade where it rose 3.2x. Nothing in alpha_lab/ or paper_trader/ changed; no gate, threshold, selector, approval flow, scheduler, launchd or env change.
+
+### Files Modified
+- research/strategy_lab/
+- research/experiments/EXP-0002-spy-short-dated-otm-calls.json
+- research/experiments/README.md
+- research/tests/test_strategy_lab.py
+- .gitignore
+
+### Commands / Tests Run
+- python3 -m pytest research/tests alpha_lab/tests/test_import_boundaries.py -q
+- python3 -m research.strategy_lab.fetch_public_data
+- python3 -m research.strategy_lab.run_strategy research/experiments/EXP-0002-spy-short-dated-otm-calls.json --underlying ... --vol ...
+
+### Results
+- 40 passed (20 new strategy-lab tests plus the existing research suite and import-boundary contracts) on Python 3.13; all new files parse as Python 3.9 syntax but were not executed on 3.9
+- EXP-0002 verdict READY_FOR_REVIEW; evidence pack committed-ready at research/strategy_lab/findings/EXP-0002-2026-12-09.md
+
+### Risks / Blockers
+- Entry prices are modeled, not recorded; average returns are not evidence until confirmed on recorded option quotes
+- Full alpha_lab suite was not run in the cloud session (runtime dependencies not installed there); only research/ and the boundary contracts were
+- Work is uncommitted on local branch feat/strategy-lab-exp-0002 pending operator approval to push; EXP-0002 status still reads registered and should flip to reported in a second commit
+
+### Next Recommended Task
+Human: approve pushing the branch as a PR. Then on the runner: ./ops status + paper-validation-status to establish what the pipeline has done since August, and README task 3 (EXP-0003 on recorded option quotes)
+
+
+## 2026-12-09 11:15 PT — Claude
+
+Branch: feat/strategy-lab-exp-0002
+Commit: f36c906
+Working Tree: modified
+
+### Summary
+Committed and pushed the strategy lab work to branch feat/strategy-lab-exp-0002 (a session stop hook asked for uncommitted changes to be committed and pushed). Two commits, in order, so the pre-registration is visible in history: f36c906 holds the code, tests and the EXP-0002 spec with status registered; the commit carrying this entry adds the evidence pack and flips EXP-0002 to reported. No pull request was opened; that stays the operator's call. Supersedes the 'uncommitted, pending approval to push' note in the previous entry.
+
+### Files Modified
+- research/strategy_lab/findings/EXP-0002-2026-12-09.md
+- research/experiments/EXP-0002-spy-short-dated-otm-calls.json
+- research/experiments/README.md
+
+### Commands / Tests Run
+- python3 -m pytest research/tests alpha_lab/tests/test_import_boundaries.py -q
+
+### Results
+- 40 passed after the status flip
+
+### Risks / Blockers
+- Branch is not merged and not deployed; nothing on the runner changes until a human merges and runs the deploy script
+
+### Next Recommended Task
+Human: decide the EXP-0002 verdict against its decision rule, and whether to open a PR from feat/strategy-lab-exp-0002
+
+
+## 2026-12-09 12:31 PT — Claude
+
+Branch: feat/learning-mode
+Commit: none
+Working Tree: modified
+
+### Summary
+Learning mode added on branch feat/learning-mode (NOT merged, NOT deployed, .env untouched). Human-directed loosening: the operator asked on 2026-12-09 for the paper account to trade as widely as possible so strategies can be measured. One switch, ALPHALAB_LEARNING_MODE (off default | on | wind_down). On AND scheduler armed: learning risk profiles (confidence 0.60, $500 or 1% per trade, 116 tickers, 60 orders/day, 80 positions), alpha gate and human approval recorded but not enforced, lower radar floor (tagged 'learning funnel'), crypto 24/7 scanner places paper orders, each accepted directional equity trade also buys one option contract (two rotating styles), exits implied on with time limits and option exits. On but NOT armed: real orders meet the standing gates; only previews use learning rules. Never changed: paper-only endpoint check, arming rule, rejected/expired ideas, drawdown stop, size/position/daily caps. Also fixes defects that apply with the switch off: equity market orders sent as day (notional+gtc is refused by Alpaca), shorts sized in whole shares (new short_whole_share gate), stock price read from the market-data host first, order_submitted audit event now written so max_trades_per_day binds (account-wide count), rejected/expired check now covers plain equity ideas, exit pass settles rows only on a real fill using the broker position's entry/size/sign, records closing orders, alerts on failed closes, and marks open rows with no broker position 'unreconciled'. An independent review found 17 defects in the first draft (incl. learning rules reaching unarmed manual orders); all were fixed before this commit. Docs: docs/LEARNING_MODE.md. Results report: python -m research.learning_report.
+
+### Files Modified
+- alpha_lab/learning.py
+- alpha_lab/service.py
+- alpha_lab/repository.py
+- alpha_lab/catalysts.py
+- alpha_lab/scanning.py
+- alpha_lab/options_selector.py
+- alpha_lab/scheduler.py
+- alpha_lab/routers/ops.py
+- alpha_lab/outcomes.py
+- alpha_lab/attribution.py
+- alpha_lab/config.example.json
+- ops
+- paper_trader/config.py
+- paper_trader/decision_engine.py
+- paper_trader/alpaca_client.py
+- research/learning_report.py
+- docs/LEARNING_MODE.md
+- alpha_lab/tests/test_learning_mode.py
+- research/tests/test_learning_report.py
+- paper_trader/tests/test_decision_engine.py
+- paper_trader/tests/test_alpaca_safety.py
+
+### Commands / Tests Run
+- python3 -m pytest alpha_lab/tests paper_trader/tests research/tests -q (Python 3.13 container)
+- same suite on Python 3.9.25 (the runtime's minor version)
+- zsh -n ops
+
+### Results
+- Python 3.9: 798 passed, 3 skipped, 0 failed. Python 3.13: 797 passed, 3 skipped, 1 failed (test_route_manifest_is_frozen; fails identically on the base commit in that container, FastAPI version difference, unrelated).
+- Existing characterization, golden, options and exit-management tests pass without edits; new behaviour is covered by 79 tests in test_learning_mode.py plus additions to the decision-engine, Alpaca-client and report tests.
+
+### Risks / Blockers
+- Nothing was run against the real Alpaca paper API; every test uses a simulated broker. Order shapes follow Alpaca's published rules. Watch the first armed session for rejected orders and 'Exit FAILED' alerts.
+- First armed exit pass after enabling: positions older than the time limit are closed, and open trade rows with no broker position are marked 'unreconciled' (status change on existing rows, no result recorded).
+- Standing-mode behaviour changes (tightening or record fixes) ship with this branch even if the switch stays off: daily order cap now binds at 10 account-wide, rejected plain-equity ideas are refused, exit pass settlement rules. Listed in docs/LEARNING_MODE.md.
+- A second review pass limited to the fixes was still running when this entry was written; any follow-up lands as a later entry.
+- Mac mini runtime state not verified from this session (no access); last runtime entry before today is 2026-08-05.
+
+### Next Recommended Task
+Human: review and merge feat/learning-mode, add ALPHALAB_LEARNING_MODE=on to .env, run ./scripts/deploy_mini.sh, confirm with ./ops safety-status. After ~30 closed trades per group, read python -m research.learning_report.
+
+
+## 2026-12-09 12:50 PT — Claude
+
+Branch: feat/learning-mode
+Commit: none
+Working Tree: modified
+
+### Summary
+Learning mode follow-up after a second independent review of commit 54ae607. Closing orders now live in their own exit_orders table instead of the orders table, so the daily activity, paper validation and production audit reports no longer read them as entry orders. An idea with a reviewer refusal on record needs a fresh human approval in every mode, including when ALPHALAB_REQUIRE_PAPER_APPROVAL=false. Exit reconciliation hardened: a row is not retired while its entry order is still working, a closing order unfilled or unreadable for an hour raises an alert, partial closing fills are booked, and positions without a trade row are tracked too. Learning config blocks must set max_position_size_usd; learning numbers are validated. Database change (additive): new exit_orders table created at startup; training_rows view now shows no result for unreconciled rows. No runtime, scheduler, launchd or env change was made; nothing is deployed.
+
+### Files Modified
+- alpha_lab/database.py
+- alpha_lab/repository.py
+- alpha_lab/service.py
+- alpha_lab/learning.py
+- paper_trader/config.py
+- research/learning_report.py
+- alpha_lab/tests/test_learning_mode.py
+- research/tests/test_learning_report.py
+- docs/LEARNING_MODE.md
+- .ai/LEX_REVIEW_HANDOFF.md
+
+### Commands / Tests Run
+- python3 -m pytest alpha_lab/tests paper_trader/tests research/tests -q (Python 3.13 container)
+- py39 venv: python -m pytest alpha_lab/tests paper_trader/tests research/tests -q (Python 3.9.25)
+- zsh -n ops
+
+### Results
+- Python 3.9: 816 passed, 3 skipped. Python 3.13: 815 passed, 3 skipped, 1 failed (test_route_manifest_is_frozen, a FastAPI-version difference that predates this branch and passes on 3.9).
+- Second review pass confirmed 15 of the 17 first-pass findings fixed; its nine new findings and the remaining gaps are addressed in this change.
+
+### Risks / Blockers
+- Exits and paired option orders are tested against simulated brokers only; behaviour against the real Alpaca paper API (order states, partial fills, the data-host price endpoint) is unverified until a first supervised run.
+- The Current State Summary says the scheduler was armed for paper on 2026-07-02. If that still holds, deploying this branch with ALPHALAB_LEARNING_MODE=on starts wide paper trading at once, and the first armed exit pass will close positions past the time limit and mark stale open rows unreconciled. Mac mini state was not re-verified in this session.
+- Branches feat/strategy-lab-exp-0002 and feat/learning-mode are pushed but unmerged; no pull request is open.
+
+### Next Recommended Task
+Human: review and merge feat/learning-mode, then on the Mac mini set ALPHALAB_LEARNING_MODE=on in the env file, run ./scripts/deploy_mini.sh, and confirm with ./ops safety-status. Watch the first session, then read python -m research.learning_report after about a week.

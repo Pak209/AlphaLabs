@@ -61,6 +61,8 @@ def _latest_gate_info(db_path: str) -> dict[int, dict[str, Any]]:
             payload = json.loads(row.get("payload_json") or "{}")
         except (TypeError, ValueError):
             continue
+        if payload.get("_leg") == "paired_option":
+            continue   # learning mode's option leg; the idea's own attempt is the equity one
         records = payload.get("_gates")
         if not isinstance(records, list):
             continue

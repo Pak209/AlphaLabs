@@ -5,7 +5,7 @@ import os
 from dataclasses import dataclass
 from typing import Any
 from urllib.error import HTTPError
-from urllib.parse import urlencode, urljoin, urlparse
+from urllib.parse import quote, urlencode, urljoin, urlparse
 from urllib.request import Request, urlopen
 
 
@@ -91,12 +91,40 @@ class AlpacaClient:
         # slash convention so a crypto symbol gets a real quote instead of None.
         if "/" in symbol:
             return self._latest_crypto_trade_price(symbol)
+        # Stock quotes are market data, served by the market-data host (the
+        # same one the option selector reads). Ask it first; the trading-host
+        # request this method used before stays as the fallback, so the result
+        # is never worse than it was.
+        price = self._latest_stock_trade_price(symbol)
+        if price is not None:
+            return price
         try:
             response = self._request("GET", f"/v2/stocks/{symbol}/trades/latest")
         except AlpacaAPIError:
             return None
         price = response.get("trade", {}).get("p")
         return float(price) if price is not None else None
+
+    def _latest_stock_trade_price(self, symbol: str) -> float | None:
+        # GET https://data.alpaca.markets/v2/stocks/AAPL/trades/latest
+        # Response shape: {"symbol": "AAPL", "trade": {"p": <price>, ...}}.
+        # Read-only market data; orders still go only to the paper trading
+        # host that assert_paper_base_url pins.
+        url = f"https://data.alpaca.markets/v2/stocks/{quote(symbol.upper(), safe='.')}/trades/latest"
+        headers = {
+            "APCA-API-KEY-ID": self.credentials.api_key,
+            "APCA-API-SECRET-KEY": self.credentials.secret_key,
+            "Accept": "application/json",
+        }
+        try:
+            request = Request(url, headers=headers, method="GET")
+            with urlopen(request, timeout=20) as response:
+                body = response.read().decode("utf-8")
+            trade = (json.loads(body) if body else {}).get("trade")
+            price = trade.get("p") if isinstance(trade, dict) else None
+            return float(price) if price is not None else None
+        except (HTTPError, OSError, ValueError, TypeError):
+            return None
 
     def _latest_crypto_trade_price(self, symbol: str) -> float | None:
         # GET https://data.alpaca.markets/v1beta3/crypto/us/latest/trades?symbols=BTC/USD

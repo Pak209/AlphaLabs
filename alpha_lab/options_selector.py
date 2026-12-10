@@ -84,6 +84,7 @@ def select_atm_contract(
     max_spread_pct: float = 15.0,
     min_open_interest: int = 0,
     min_volume: int = 0,
+    otm_pct: float = 0.0,
 ) -> dict[str, Any]:
     """
     Return a structured selection dict for the chosen ATM contract, or raise
@@ -93,6 +94,11 @@ def select_atm_contract(
       contract_symbol, underlying, option_type, strike, expiry, dte,
       underlying_price, bid, ask, mid, spread_pct, bid_size, ask_size,
       implied_volatility, delta, open_interest, volume, estimated_cost_usd.
+
+    otm_pct moves the target strike out of the money by that fraction of the
+    underlying price (above spot for a call, below for a put). The default 0.0
+    is the at-the-money selection and leaves the request and the choice
+    unchanged.
     """
     underlying = underlying.strip().upper()
     option_type = {"bullish": "call", "bearish": "put"}.get(bias)
@@ -102,6 +108,9 @@ def select_atm_contract(
     price = _underlying_price(underlying)
     if not price:
         raise OptionSelectionError(f"no underlying price for {underlying}")
+
+    otm = max(0.0, float(otm_pct or 0.0))
+    target = price * (1 + otm) if option_type == "call" else price * (1 - otm)
 
     today = datetime.now(timezone.utc).date()
     gte = (today.fromordinal(today.toordinal() + min_dte)).isoformat()
@@ -113,8 +122,8 @@ def select_atm_contract(
             "type": option_type,
             "expiration_date_gte": gte,
             "expiration_date_lte": lte,
-            "strike_price_gte": round(price * 0.95, 2),
-            "strike_price_lte": round(price * 1.05, 2),
+            "strike_price_gte": round(target * 0.95, 2),
+            "strike_price_lte": round(target * 1.05, 2),
             "limit": 100,
         }
     )
@@ -125,11 +134,12 @@ def select_atm_contract(
             f"no {option_type} contracts for {underlying} within {min_dte}-{max_dte} DTE near ATM"
         )
 
-    # Nearest expiry inside the window, then strike closest to spot.
+    # Nearest expiry inside the window, then strike closest to the target
+    # (spot when at the money).
     expiries = sorted({c["expiration_date"] for c in contracts})
     nearest_expiry = expiries[0]
     same_expiry = [c for c in contracts if c["expiration_date"] == nearest_expiry]
-    same_expiry.sort(key=lambda c: abs(float(c["strike_price"]) - price))
+    same_expiry.sort(key=lambda c: abs(float(c["strike_price"]) - target))
     chosen = same_expiry[0]
 
     contract_symbol = chosen["symbol"]

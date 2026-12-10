@@ -17,10 +17,7 @@ def load_config(path: str | Path, profile: str = "default") -> RiskConfig:
         raise ConfigError(f"config file is required and was not found: {config_path}")
 
     data = json.loads(config_path.read_text(encoding="utf-8"))
-    if profile == "crypto":
-        data = {**data, **data.get("crypto_risk", {})}
-    elif profile != "default":
-        raise ConfigError("profile must be default or crypto")
+    data = _apply_profile(data, profile)
     required = [
         "min_confidence",
         "max_position_size_usd",
@@ -65,6 +62,49 @@ def load_config(path: str | Path, profile: str = "default") -> RiskConfig:
         raise ConfigError("max_daily_drawdown_pct must be 0.20 or lower")
 
     return config
+
+
+# Profiles are layered overlays on the base risk limits, applied left to
+# right. "default" and "crypto" are the standing profiles. The "learning*"
+# profiles exist only while the operator has switched learning mode on
+# (docs/LEARNING_MODE.md): they trade more names, more often, at a smaller size
+# per trade. Every profile still passes through the same validators above, so
+# no overlay can exceed the ceilings they enforce: at most 10% of equity per
+# trade, a stop no wider than 20%, a daily drawdown stop no looser than 20%.
+# The dollar size per trade has no ceiling in code; it is whatever the config
+# file says.
+PROFILE_LAYERS: dict[str, tuple[tuple[str, ...], ...]] = {
+    "default": (),
+    "crypto": (("crypto_risk",),),
+    "learning": (("learning", "risk"),),
+    "learning_crypto": (("crypto_risk",), ("learning", "crypto_risk")),
+    "learning_option": (("learning", "risk"), ("learning", "option_risk")),
+}
+
+
+def _apply_profile(data: dict[str, Any], profile: str) -> dict[str, Any]:
+    if profile not in PROFILE_LAYERS:
+        raise ConfigError(f"profile must be one of: {', '.join(sorted(PROFILE_LAYERS))}")
+    merged = dict(data)
+    for path in PROFILE_LAYERS[profile]:
+        layer: Any = data
+        for key in path:
+            layer = layer.get(key) if isinstance(layer, dict) else None
+        if path[0] == "learning":
+            # Fail closed: a learning profile whose limits are missing,
+            # misspelled or empty must not silently trade under the standing
+            # limits (a larger size) while the learning rules are in force.
+            if not (isinstance(layer, dict) and layer):
+                raise ConfigError(
+                    f"learning profile '{profile}' requested but config has no usable '{'.'.join(path)}' block"
+                )
+            # Same reason, one level down: every learning block must state its
+            # own dollar cap, so a misspelled key cannot inherit the standing one.
+            if "max_position_size_usd" not in layer:
+                raise ConfigError(f"'{'.'.join(path)}' must set max_position_size_usd")
+        if isinstance(layer, dict):
+            merged.update(layer)
+    return merged
 
 
 def _positive_float(data: dict[str, Any], field: str) -> float:

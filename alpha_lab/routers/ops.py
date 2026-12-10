@@ -13,6 +13,7 @@ from fastapi import APIRouter
 
 import os
 
+from .. import learning
 from ..agent_status import build_agent_status
 from ..scanning import CRYPTO_SCAN_COOLDOWN_MINUTES, MAX_SIMULATED_CRYPTO_IDEAS_PER_DAY
 from ..scheduler import scheduler_safety_status
@@ -90,6 +91,13 @@ def build_ops_router(lab) -> APIRouter:
                 flag("ALPHALAB_REQUIRE_OPTION_APPROVAL", "true", "human sign-off before ANY option order (independent of the above)"),
                 flag("ALPHALAB_OPTIONS_AUTOMATION", "off", "off|shadow|on — 'on' behaves as shadow until the arming PR"),
                 flag("ALPHALAB_EXIT_MANAGEMENT", "off", "off|shadow|on — stop/target exit engine (on also needs the arm switches)"),
+                flag("ALPHALAB_LEARNING_MODE", "off", "on = trade the paper account widely at small size to measure strategies; "
+                     "implies exits on, no approval taps, crypto and paired option paper orders, all only while the "
+                     "scheduler is armed. wind_down = no new learning trades, exits keep closing what is open "
+                     "(docs/LEARNING_MODE.md)"),
+                flag("ALPHALAB_LEARNING_OPTIONS", "on", "anything but on = no new option trades in learning mode "
+                     "(open contracts are still managed)"),
+                flag("ALPHALAB_LEARNING_CRYPTO", "on", "anything but on = keep the crypto scanner dry-run in learning mode"),
                 flag("ALPHALAB_PV_SOURCE", "alpaca", "alpaca|polygon|yahoo — which feed confirms price/volume at the hard gate"),
                 flag("YAHOO_NEWS_ENABLED", "false", "keyless Yahoo RSS news source"),
                 flag("ALPHALAB_ALLOW_REAL_NOTIFICATION_TESTS", "false", "permits REAL test pushes via API (remove after testing)"),
@@ -100,7 +108,12 @@ def build_ops_router(lab) -> APIRouter:
                 "change": "risk-limit changes are human-approved edits + deploy; loosening is never automated",
                 "default_profile": limits("default"),
                 "crypto_profile": limits("crypto"),
+                "learning_active": learning.learning_mode(),
+                "learning_profile": limits("learning"),
+                "learning_crypto_profile": limits("learning_crypto"),
+                "learning_option_profile": limits("learning_option"),
             },
+            "learning_mode": learning.status(),
             "gate_thresholds": [
                 {"gate": "alpha composite (paper execution)", "value": ">= 70 and tier tradeable/high_conviction",
                  "source": "alpha_lab/service.py _paper_order_eligibility_error", "change": "calibration protocol"},
@@ -138,7 +151,9 @@ def build_ops_router(lab) -> APIRouter:
             "invariants": [
                 "Paper-only: non-paper Alpaca endpoints are refused in code, not config.",
                 "Rejected/expired ideas never execute.",
-                "Option orders always require human approval unless explicitly disabled.",
+                "Option orders always require human approval unless explicitly disabled "
+                "(ALPHALAB_REQUIRE_OPTION_APPROVAL=false, or learning mode on with the scheduler armed).",
+                "Learning mode changes what an armed paper scheduler trades; it never arms it and never leaves the paper endpoint.",
                 "The system may only tighten on its own; only a human loosens, arms, or spends.",
             ],
         }

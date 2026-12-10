@@ -105,7 +105,11 @@ remote_safety_kv() {
     echo "automation_paper_trading_armed=$paper_guard_armed"
     echo "scheduler_paper_jobs_enabled=$scheduler_paper_jobs_enabled"
     echo "paper_trades_can_be_triggered_by_scheduler=$can_trigger"
-    echo "safe_stabilization_mode=$safe_stabilization"'
+    echo "safe_stabilization_mode=$safe_stabilization"
+    learning="$(printf "%s" "${ALPHALAB_LEARNING_MODE:-off}" | tr "[:upper:]" "[:lower:]" | xargs)"
+    learning_mode=false
+    case "$learning" in on|true|1|yes) learning_mode=true ;; wind_down|wind-down|winddown) learning_mode=wind_down ;; esac
+    echo "learning_mode=$learning_mode"'
 }
 
 require_safe_service_reload() {
@@ -378,6 +382,16 @@ cmd_safety_status() {
   echo "  scheduler paper jobs enabled: $PAPER_ENABLED"
   echo "  paper trades can be triggered by scheduler jobs: $CAN_TRIGGER"
   echo "  safe stabilization mode: $SAFE"
+  local LEARNING; LEARNING="$(print -r -- "$SAFETY" | awk -F= '$1=="learning_mode"{print $2; exit}')"
+  if [ "$LEARNING" = true ] && [ "$CAN_TRIGGER" = true ]; then
+    echo "  learning mode: on and armed (paper account trades widely at small size; docs/LEARNING_MODE.md)"
+  elif [ "$LEARNING" = true ]; then
+    echo "  learning mode: on but not armed (scheduler places no orders; an order placed by hand meets the standing gates)"
+  elif [ "$LEARNING" = wind_down ]; then
+    echo "  learning mode: winding down (no new learning trades; exits keep closing open positions while armed)"
+  else
+    echo "  learning mode: off"
+  fi
   if [ "$SAFE" = true ]; then
     echo "  recommendation: safe for stabilization: scheduler dry_run and automation paper-trade guard disarmed"
   elif [ "$CAN_TRIGGER" = true ]; then

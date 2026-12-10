@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
+from .learning import is_learning_candidate
 from .live_sources import fetch_live_catalysts
 from .scoring_engine import (
     score_idea,
@@ -188,7 +189,35 @@ SAMPLE_CATALYSTS: list[dict[str, Any]] = [
 ]
 
 
-def get_catalyst_radar(payload: dict[str, Any] | None = None, live: bool = False) -> dict[str, Any]:
+# Tag carried by ideas that only exist because learning mode lowered the radar
+# floor, so their results can be read apart from the standing candidates'.
+LEARNING_FUNNEL_TAG = "learning funnel"
+
+
+def _radar_signals(scored: list[dict[str, Any]], learning_radar: dict[str, Any] | None) -> list[dict[str, Any]]:
+    signals = []
+    for row in scored:
+        if row["trade_candidate"]:
+            signals.append(catalyst_to_signal(row))
+        elif learning_radar and is_learning_candidate(row, learning_radar):
+            signal = catalyst_to_signal(row)
+            signal["strategy_tags"] = [*signal["strategy_tags"], LEARNING_FUNNEL_TAG]
+            signal["learning_candidate"] = True
+            signals.append(signal)
+    return signals
+
+
+def get_catalyst_radar(
+    payload: dict[str, Any] | None = None,
+    live: bool = False,
+    learning_radar: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Score catalysts and return the ones worth testing as signals.
+
+    learning_radar (learning mode only) carries lower floors; rows that clear
+    them but not the standing trade-candidate rule are added as tagged
+    signals. Left unset, the signal list is exactly the standing candidates.
+    """
     live_result = None
     if live and not payload:
         live_result = fetch_live_catalysts()
@@ -209,7 +238,7 @@ def get_catalyst_radar(payload: dict[str, Any] | None = None, live: bool = False
         "keyword_count": len(CATALYST_KEYWORDS),
         "categories": _categorized(scored),
         "catalysts": scored,
-        "signals": [catalyst_to_signal(row) for row in scored if row["trade_candidate"]],
+        "signals": _radar_signals(scored, learning_radar),
     }
 
 

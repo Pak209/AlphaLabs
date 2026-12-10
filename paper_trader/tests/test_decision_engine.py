@@ -269,3 +269,51 @@ def test_option_duplicate_does_not_false_match_prefix_tickers(tmp_path: Path):
         broker, AuditLog(tmp_path / "log.jsonl"), dry_run=True, option=option_contract("A260821C00050000", 90.0),
     )
     assert decision.accepted is True
+
+
+# ─── order shapes Alpaca accepts ─────────────────────────────────────────────
+# A notional (fractional) equity order is only accepted with time_in_force
+# "day", and a short sale cannot be fractional. Both used to be sent in a shape
+# the broker answers with HTTP 422, so a swing long or any equity short could
+# pass every gate and still never be placed.
+
+def short_config(**overrides):
+    base = dict(min_confidence=0.75, max_position_size_usd=500, max_equity_pct_per_trade=0.02,
+                max_trades_per_day=5, max_open_positions=3, approved_tickers={"NVDA"},
+                stop_loss_pct=0.04, take_profit_pct=0.08, max_daily_drawdown_pct=0.03, allow_short=True)
+    base.update(overrides)
+    return RiskConfig(**base)
+
+
+def test_swing_equity_buy_is_a_day_order(tmp_path: Path):
+    decision = evaluate_signal(signal(timeframe="swing"), config(), FakeBroker(),
+                               AuditLog(tmp_path / "log.jsonl"), dry_run=True)
+    assert decision.accepted is True
+    assert decision.order_payload == {"symbol": "NVDA", "side": "buy", "type": "market",
+                                      "time_in_force": "day", "notional": 500.0}
+
+
+def test_crypto_order_stays_gtc(tmp_path: Path):
+    decision = evaluate_signal(signal(ticker="BTC/USD", asset_type="crypto", timeframe="swing"),
+                               crypto_config(), FakeBroker(market_open=False),
+                               AuditLog(tmp_path / "log.jsonl"), dry_run=True)
+    assert decision.order_payload["time_in_force"] == "gtc"
+
+
+def test_equity_short_is_sized_in_whole_shares_rounded_down(tmp_path: Path):
+    decision = evaluate_signal(signal(bias="bearish"), short_config(), FakeBroker(price=130),
+                               AuditLog(tmp_path / "log.jsonl"), dry_run=True)
+    assert decision.accepted is True
+    assert decision.qty == 3.0                                   # $500 / $130 = 3.85 -> 3 shares
+    assert isinstance(decision.order_payload["qty"], int)        # sent as 3, never 3.0
+    assert decision.order_payload == {"symbol": "NVDA", "side": "sell", "type": "market",
+                                      "time_in_force": "day", "qty": 3.0}
+
+
+def test_equity_short_below_one_share_is_rejected_with_a_reason(tmp_path: Path):
+    decision = evaluate_signal(signal(bias="bearish"), short_config(), FakeBroker(price=640),
+                               AuditLog(tmp_path / "log.jsonl"), dry_run=True)
+    assert decision.accepted is False
+    assert decision.reasons == ["per-trade budget is below one whole share; shorts cannot be fractional"]
+    gate = decision.gate_results[-1]
+    assert gate["gate"] == "short_whole_share" and gate["passed"] is False and gate["stage"] == "sizing"
