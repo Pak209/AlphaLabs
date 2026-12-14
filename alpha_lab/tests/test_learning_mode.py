@@ -66,10 +66,11 @@ def learning_lab(tmp_path, monkeypatch, *, on=True, armed=True, config_path=None
     return lab, broker
 
 
-def contract(symbol="NVDA260821C00180000", cost=450.0):
+def contract(symbol="NVDA260821C00180000", cost=180.0):
+    # Priced to fit the learning option cap ($200 a contract) unless a test asks otherwise.
     return {"contract_symbol": symbol, "underlying": symbol[:4], "option_type": "call",
             "strike": 180.0, "expiry": "2026-08-21", "dte": 10, "underlying_price": 178.0,
-            "bid": 4.4, "ask": 4.5, "mid": 4.45, "spread_pct": 2.2, "estimated_cost_usd": cost}
+            "bid": 1.7, "ask": 1.8, "mid": 1.75, "spread_pct": 5.7, "estimated_cost_usd": cost}
 
 
 def last_audit(lab) -> dict:
@@ -205,7 +206,9 @@ def test_learning_profiles_trade_more_names_more_often_at_smaller_size():
     assert learn_crypto.max_daily_drawdown_pct == crypto.max_daily_drawdown_pct
     # One shared daily counter, so the learning caps must agree.
     assert learn_crypto.max_trades_per_day == learn.max_trades_per_day
-    assert load_config(CONFIG, profile="learning_option").max_position_size_usd > learn.max_position_size_usd
+    # The option cap is its own number: the most one contract may cost, which
+    # is also the most that trade can lose.
+    assert load_config(CONFIG, profile="learning_option").max_position_size_usd == 200.0
 
 
 def test_learning_watchlist_covers_every_name_the_scanners_emit():
@@ -261,6 +264,63 @@ def test_a_damaged_learning_block_never_falls_back_to_standing_limits(tmp_path, 
     path.write_text(json.dumps(data))
     with pytest.raises(ConfigError, match=f"no usable 'learning.{block}' block"):
         load_config(path, profile=profile)
+
+
+# ─── Loss caps: the dollar stop for the day, the option cost cap, the option stop ───
+
+def test_shipped_loss_caps():
+    """The three numbers that bound a learning-mode loss, as shipped."""
+    for profile in ("learning", "learning_option", "learning_crypto"):
+        assert load_config(CONFIG, profile=profile).max_daily_loss_usd == 300.0
+    # The standing profiles keep the percentage stop only.
+    assert load_config(CONFIG).max_daily_loss_usd is None
+    assert load_config(CONFIG, profile="crypto").max_daily_loss_usd is None
+    assert load_config(CONFIG, profile="learning_option").max_position_size_usd == 200.0
+    assert learning.settings(CONFIG)["options"]["stop_loss_pct"] == 0.3
+    assert learning.status(CONFIG)["loss_caps"] == {
+        "max_daily_loss_usd": 300, "option_max_cost_usd": 200, "option_stop_loss_pct": 0.3}
+
+
+@pytest.mark.parametrize("profile,block", [("learning", "risk"), ("learning_option", "risk"),
+                                           ("learning_crypto", "crypto_risk")])
+def test_a_learning_profile_without_the_dollar_day_stop_does_not_load(tmp_path, profile, block):
+    """A misspelled or deleted key must not leave the mode trading under the
+    percentage stop alone (3% of the account, far more dollars)."""
+    data = json.loads(Path(CONFIG).read_text())
+    data["learning"][block]["max_daily_loss"] = data["learning"][block].pop("max_daily_loss_usd")
+    path = tmp_path / "no_day_stop.json"
+    path.write_text(json.dumps(data))
+    with pytest.raises(ConfigError, match=f"learning profile '{profile}' must set max_daily_loss_usd"):
+        load_config(path, profile=profile)
+    assert load_config(path).max_daily_loss_usd is None           # standing profiles still load
+
+
+@pytest.mark.parametrize("bad", [0, -50, "three hundred", None, float("nan"), float("inf")])
+def test_a_dollar_day_stop_that_is_not_a_usable_number_is_refused(tmp_path, bad):
+    data = json.loads(Path(CONFIG).read_text())
+    data["learning"]["risk"]["max_daily_loss_usd"] = bad
+    path = tmp_path / "bad_day_stop.json"
+    path.write_text(json.dumps(data))
+    with pytest.raises(ConfigError, match="max_daily_loss_usd"):
+        load_config(path, profile="learning")
+
+
+def test_no_new_learning_trade_once_the_day_is_down_the_dollar_stop(tmp_path, monkeypatch):
+    """Down $310 on a $100k account is 0.31%: far inside the 3% stop, past the $300 one."""
+    class DownOnTheDay(SimulatedPaperBroker):
+        def get_account(self):
+            return {"equity": "99690", "cash": "99690", "last_equity": "100000"}
+
+    lab, broker = learning_lab(tmp_path, monkeypatch, broker=DownOnTheDay())
+    force_alpha(lab, monkeypatch, tier="watchlist", composite=55.0)
+    monkeypatch.setattr(lab, "_select_option_contract", lambda idea, **kw: contract())
+    idea = lab.create_idea(idea_payload())
+
+    result = lab.place_trade(idea["id"], dry_run=False)
+
+    assert result["accepted"] is False
+    assert "max daily drawdown reached" in result["reasons"]
+    assert broker.orders == []                                    # neither the shares nor the option
 
 
 @pytest.mark.parametrize("profile,block", [("learning", "risk"), ("learning_option", "option_risk"),
@@ -481,7 +541,7 @@ def test_equity_trade_also_places_one_option_contract(tmp_path, monkeypatch):
             "SELECT COUNT(*) AS c FROM execution_audit WHERE status = 'submitted'").fetchone()["c"]
     assert submitted == 2                                   # one audit row per leg
     # The idea's outcome record keeps the share fill as its reference price;
-    # the option premium (4.45) must not overwrite it.
+    # the option premium (1.75) must not overwrite it.
     with connect(lab.db_path) as conn:
         assert AlphaLabRepository(conn).get_signal_evaluation(idea["id"])["alert_price"] == 100.0
 
@@ -518,7 +578,7 @@ def test_option_over_budget_is_refused_and_equity_stands(tmp_path, monkeypatch):
 
     assert [o["symbol"] for o in broker.orders] == ["NVDA"]
     assert result["paired_option"]["accepted"] is False
-    assert "exceeds per-trade budget $1000" in result["paired_option"]["reasons"][0]
+    assert "exceeds per-trade budget $200" in result["paired_option"]["reasons"][0]
     with connect(lab.db_path) as conn:
         assert AlphaLabRepository(conn).get_idea(idea["id"])["status"] == "traded"
 
@@ -1332,7 +1392,7 @@ def test_bad_numbers_in_the_learning_block_do_not_stop_the_exit_pass(tmp_path, m
     path = tmp_path / "typos.json"
     path.write_text(json.dumps(data))
     cfg = learning.settings(path)
-    assert cfg["options"]["stop_loss_pct"] == 0.5 and cfg["options"]["close_at_dte"] == 2
+    assert cfg["options"]["stop_loss_pct"] == 0.3 and cfg["options"]["close_at_dte"] == 2
     assert cfg["options"]["max_holding_days"] == 7 and cfg["max_holding_days"] == 7
     assert cfg["radar"]["min_confidence"] == 0.6
 
@@ -1345,7 +1405,7 @@ def test_bad_numbers_in_the_learning_block_do_not_stop_the_exit_pass(tmp_path, m
         styles=[{"name": "far", "min_dte": 1e400, "max_dte": True, "otm_pct": float("nan")}])
     path.write_text(json.dumps(data))
     cfg = learning.settings(path)
-    assert cfg["options"]["stop_loss_pct"] == 0.5 and cfg["options"]["take_profit_pct"] == 1.0
+    assert cfg["options"]["stop_loss_pct"] == 0.3 and cfg["options"]["take_profit_pct"] == 1.0
     assert cfg["options"]["styles"] == [{"name": "far", "min_dte": 7, "max_dte": 14, "otm_pct": 0.0}]
     data["learning"]["options"]["styles"] = learning.DEFAULTS["options"]["styles"]
     data["learning"]["options"].update(stop_loss_pct=None)
@@ -1368,7 +1428,7 @@ def test_dashboard_shows_the_exit_rule_that_actually_governs_an_option(tmp_path,
     lab, _ = learning_lab(tmp_path, monkeypatch, broker=broker)
 
     plan = lab.portfolio_report()["positions"][0]["exit_plan"]
-    assert plan["type"] == "stop_target" and plan["stop_price"] == 2.0 and plan["target_price"] == 8.0
+    assert plan["type"] == "stop_target" and plan["stop_price"] == 2.8 and plan["target_price"] == 8.0
 
     monkeypatch.delenv("ALPHALAB_LEARNING_MODE")
     assert lab.portfolio_report()["positions"][0]["exit_plan"]["type"] == "options_lifecycle"
@@ -1420,7 +1480,7 @@ def test_settings_fall_back_to_defaults(tmp_path):
     path.write_text(json.dumps({"learning": {"options": {"close_at_dte": 3, "styles": []}}}))
     cfg = learning.settings(path)
     assert cfg["options"]["close_at_dte"] == 3
-    assert cfg["options"]["stop_loss_pct"] == 0.5
+    assert cfg["options"]["stop_loss_pct"] == 0.3
     assert cfg["options"]["styles"] == learning.DEFAULTS["options"]["styles"]
     assert cfg["max_holding_days"] == 7
     assert learning.settings(tmp_path / "missing.json")["radar"]["min_catalyst_score"] == 50

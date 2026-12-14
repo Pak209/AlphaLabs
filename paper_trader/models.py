@@ -102,6 +102,10 @@ class RiskConfig:
     max_daily_drawdown_pct: float
     allow_short: bool = False
     use_bracket_orders: bool = False
+    # Optional dollar stop for the day, on top of the percentage one: no new
+    # entries once the account is down this many dollars since the last close.
+    # None means only max_daily_drawdown_pct applies.
+    max_daily_loss_usd: float | None = None
 
 
 def _infer_asset_type(ticker: str) -> str:

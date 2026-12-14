@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 from typing import Any
 
@@ -50,6 +51,11 @@ def load_config(path: str | Path, profile: str = "default") -> RiskConfig:
         max_daily_drawdown_pct=_positive_float(data, "max_daily_drawdown_pct"),
         allow_short=bool(data.get("allow_short", False)),
         use_bracket_orders=bool(data.get("use_bracket_orders", False)),
+        # Optional, and only ever an extra stop: it cannot widen the
+        # percentage stop above, which is still required and still checked.
+        max_daily_loss_usd=(
+            _positive_float(data, "max_daily_loss_usd") if "max_daily_loss_usd" in data else None
+        ),
     )
 
     if config.min_confidence > 1:
@@ -60,6 +66,10 @@ def load_config(path: str | Path, profile: str = "default") -> RiskConfig:
         raise ConfigError("stop_loss_pct must be 0.20 or lower")
     if config.max_daily_drawdown_pct > 0.20:
         raise ConfigError("max_daily_drawdown_pct must be 0.20 or lower")
+    # A dollar stop that is not a real number would compare false forever and
+    # so never stop anything; refuse it instead of trading without the stop.
+    if config.max_daily_loss_usd is not None and not math.isfinite(config.max_daily_loss_usd):
+        raise ConfigError("max_daily_loss_usd must be a finite number")
 
     return config
 
@@ -72,7 +82,9 @@ def load_config(path: str | Path, profile: str = "default") -> RiskConfig:
 # no overlay can exceed the ceilings they enforce: at most 10% of equity per
 # trade, a stop no wider than 20%, a daily drawdown stop no looser than 20%.
 # The dollar size per trade has no ceiling in code; it is whatever the config
-# file says.
+# file says. A learning profile must also carry a dollar stop for the day
+# (max_daily_loss_usd), because it trades far more often than the standing
+# profiles and the percentage stop alone allows a large loss in dollars.
 PROFILE_LAYERS: dict[str, tuple[tuple[str, ...], ...]] = {
     "default": (),
     "crypto": (("crypto_risk",),),
@@ -104,6 +116,11 @@ def _apply_profile(data: dict[str, Any], profile: str) -> dict[str, Any]:
                 raise ConfigError(f"'{'.'.join(path)}' must set max_position_size_usd")
         if isinstance(layer, dict):
             merged.update(layer)
+    # Fail closed, same reason as above: a learning profile with the dollar
+    # day stop missing or misspelled must not trade under the percentage stop
+    # alone.
+    if profile.startswith("learning") and "max_daily_loss_usd" not in merged:
+        raise ConfigError(f"learning profile '{profile}' must set max_daily_loss_usd")
     return merged
 
 
