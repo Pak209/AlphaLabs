@@ -194,6 +194,16 @@ first if `wind_down` is skipped.
   filled before it ended, that part is included when the rest is closed.
 - A row is marked `unreconciled` only when the broker has held no such
   position for 30 minutes and the row's entry order is no longer working.
+- A crypto entry is the exception: it is not waited for past those 30
+  minutes. Crypto orders are sent open-ended (`gtc`) into a market that never
+  closes, so one that has not filled by then is cancelled and its row is
+  marked `unreconciled`.
+- A row is never marked `unreconciled` while its entry order is still open at
+  the broker. The order is cancelled first. If the cancel fails, the row stays
+  open, an "Entry order may be left open" alert is raised once for that
+  order, and the cancel is tried again on the next pass. An order left
+  resting after its row was gone could fill later into a position the system
+  has no row for.
 
 ## Reading the results
 
@@ -275,3 +285,9 @@ gates opened. Each one either tightens a rule or corrects a record.
   after one losing session, not measured. A 30% stop on short-dated contracts
   may close many trades on ordinary swings; the report's option rows are the
   place to check that.
+- Cancelling a single entry order uses Alpaca's documented request for it and
+  has not been called against the real paper API from here. Watch for "Entry
+  order may be left open" alerts after the first unfilled crypto entry.
+- A crypto symbol the paper account never fills (HYPE/USD so far) is still
+  tried again on every scanner cooldown. Each try now ends in a cancelled
+  order and an `unreconciled` row instead of an order left at the broker.

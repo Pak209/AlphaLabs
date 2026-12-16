@@ -816,6 +816,8 @@ class OrderBroker(ExitBroker):
         super().__init__(positions)
         self.status, self.fill, self.fail = status, fill, fail
         self.orders: dict[str, dict] = {}
+        self.cancelled: list[str] = []
+        self.cancel_fails = False
 
     def close_position(self, symbol):
         if self.fail:
@@ -834,6 +836,12 @@ class OrderBroker(ExitBroker):
 
     def get_order(self, order_id):
         return self.orders[order_id]
+
+    def cancel_order(self, order_id):
+        if self.cancel_fails:
+            raise RuntimeError("422 order is not cancelable")
+        self.cancelled.append(order_id)
+        self.orders[order_id]["status"] = "canceled"
 
     def fill_order(self, order_id, price):
         order = self.orders[order_id]
@@ -1333,10 +1341,105 @@ def test_a_row_is_kept_while_its_entry_order_may_still_fill(tmp_path, monkeypatc
 
     assert lab.manage_exits()["unreconciled"] == 0
     assert trade_row(lab, trade_id)["status"] == "paper_open"
+    assert broker.cancelled == []                                        # a waiting day order is left alone
 
     broker.orders["entry-1"]["status"] = "canceled"                      # it will never fill
     assert lab.manage_exits()["unreconciled"] == 1
     assert trade_row(lab, trade_id)["status"] == "unreconciled"
+
+
+def entry_order(lab, broker, trade_id, ticker, order_id, status="new"):
+    """Give a trade row the entry order that opened it, in the state the broker reports."""
+    broker.orders[order_id] = {"id": order_id, "symbol": ticker, "status": status}
+    with connect(lab.db_path) as conn:
+        AlphaLabRepository(conn).create_order({
+            "trade_id": trade_id, "alpaca_order_id": order_id, "ticker": ticker, "side": "buy",
+            "payload": {}, "response": {}, "status": "submitted", "dry_run": False})
+
+
+def test_a_crypto_entry_that_never_fills_is_cancelled_and_its_row_retired(tmp_path, monkeypatch):
+    broker = OrderBroker([])
+    lab, _ = exit_setup(tmp_path, monkeypatch, [], broker=broker)
+    fresh = open_trade(lab, "SOL/USD", notional=250.0, days_ago=0)        # inside the grace period
+    stale = open_trade(lab, "HYPE/USD", notional=250.0, days_ago=0.1)     # 2.4 hours: past it
+    entry_order(lab, broker, fresh, "SOL/USD", "entry-sol")
+    entry_order(lab, broker, stale, "HYPE/USD", "entry-hype")
+
+    assert lab.manage_exits()["unreconciled"] == 1
+
+    assert broker.cancelled == ["entry-hype"]                             # nothing left resting at the broker
+    assert trade_row(lab, stale)["status"] == "unreconciled" and trade_row(lab, stale)["realized_pl"] is None
+    assert trade_row(lab, fresh)["status"] == "paper_open"
+    assert broker.orders["entry-sol"]["status"] == "new"
+
+
+def test_an_older_row_is_not_retired_over_an_entry_order_that_is_still_open(tmp_path, monkeypatch):
+    broker = OrderBroker([])
+    lab, _ = exit_setup(tmp_path, monkeypatch, [], broker=broker)
+    older = open_trade(lab, "AMD", notional=500.0, days_ago=0.2)
+    newer = open_trade(lab, "AMD", notional=500.0, days_ago=0.1)
+    entry_order(lab, broker, older, "AMD", "entry-1", status="accepted")
+    entry_order(lab, broker, newer, "AMD", "entry-2", status="accepted")
+
+    assert lab.manage_exits()["unreconciled"] == 1
+
+    assert broker.cancelled == ["entry-1"]                                # the retired row's order goes with it
+    assert trade_row(lab, older)["status"] == "unreconciled"
+    assert trade_row(lab, newer)["status"] == "paper_open"                # still waiting on its own order
+
+
+def test_a_row_stays_open_while_its_entry_order_cannot_be_cancelled(tmp_path, monkeypatch):
+    broker = OrderBroker([])
+    broker.cancel_fails = True
+    lab, _ = exit_setup(tmp_path, monkeypatch, [], broker=broker)
+    trade_id = open_trade(lab, "HYPE/USD", notional=250.0, days_ago=0.1)
+    entry_order(lab, broker, trade_id, "HYPE/USD", "entry-1")
+
+    assert lab.manage_exits()["unreconciled"] == 0
+    assert trade_row(lab, trade_id)["status"] == "paper_open"             # the order is live: keep the row
+    assert alert_titles(lab).count("Entry order may be left open: HYPE/USD") == 1
+
+    lab.manage_exits()
+    assert alert_titles(lab).count("Entry order may be left open: HYPE/USD") == 1   # said once per order
+
+    broker.cancel_fails = False
+    assert lab.manage_exits()["unreconciled"] == 1
+    assert broker.cancelled == ["entry-1"] and trade_row(lab, trade_id)["status"] == "unreconciled"
+
+
+def test_an_entry_order_the_broker_cannot_read_holds_its_row_for_a_day_only(tmp_path, monkeypatch):
+    broker = OrderBroker([])
+    lab, _ = exit_setup(tmp_path, monkeypatch, [], broker=broker)
+    recent = open_trade(lab, "HYPE/USD", notional=250.0, days_ago=0.1)
+    old = open_trade(lab, "AMD", notional=500.0, days_ago=2)
+    entry_order(lab, broker, recent, "HYPE/USD", "entry-1")
+    entry_order(lab, broker, old, "AMD", "entry-2", status="accepted")
+
+    def unreadable(order_id):
+        raise RuntimeError("503 service unavailable")
+
+    monkeypatch.setattr(broker, "get_order", unreadable)
+
+    assert lab.manage_exits()["unreconciled"] == 1
+    assert trade_row(lab, recent)["status"] == "paper_open"               # may still be live: wait
+    assert trade_row(lab, old)["status"] == "unreconciled"                # retired as before, but said aloud
+    assert alert_titles(lab) == ["Entry order may be left open: AMD"]
+    assert broker.cancelled == []
+
+
+def test_a_filled_entry_order_is_never_cancelled_when_its_row_is_retired(tmp_path, monkeypatch):
+    broker = OrderBroker([pos("NVDA", 100.0, 102.0, qty=5.0)])
+    lab, _ = exit_setup(tmp_path, monkeypatch, [], broker=broker)
+    leftover = open_trade(lab, "NVDA", notional=500.0, entry=80.0, days_ago=20)
+    current = open_trade(lab, "NVDA", notional=500.0, entry=100.0, days_ago=1)
+    entry_order(lab, broker, leftover, "NVDA", "entry-1", status="filled")
+    entry_order(lab, broker, current, "NVDA", "entry-2", status="filled")
+
+    assert lab.manage_exits()["unreconciled"] == 1
+
+    assert broker.cancelled == []
+    assert trade_row(lab, leftover)["status"] == "unreconciled"
+    assert trade_row(lab, current)["status"] == "paper_open"
 
 
 def test_retired_rows_show_no_result_in_the_training_view(tmp_path, monkeypatch):

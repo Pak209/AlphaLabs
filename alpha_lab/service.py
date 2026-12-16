@@ -2238,13 +2238,20 @@ class AlphaLabService:
           from a position that is gone (only one can be open per symbol);
         * the newest row whose position the broker has not held for longer
           than the grace period, and whose entry order is no longer working,
-          is also left over (closed by hand, never filled, expired).
+          is also left over (closed by hand, never filled, expired). A crypto
+          entry is not waited for past the grace period: that market never
+          closes, so an order still unfilled by then is not going to fill in
+          any useful way.
 
         Leftover rows are marked unreconciled. They keep no result, because
-        their real one is unknown. Returns the symbols still waiting on a
-        closing order, the symbols settled in this pass, and how many rows
-        were marked unreconciled. Settled and retired rows are removed from
-        ``open_rows``.
+        their real one is unknown. A leftover row's entry order is cancelled
+        first if the broker still has it open, so it cannot fill later into a
+        position no row tracks; a row whose order could not be cancelled is
+        kept and tried again on the next pass.
+
+        Returns the symbols still waiting on a closing order, the symbols
+        settled in this pass, and how many rows were marked unreconciled.
+        Settled and retired rows are removed from ``open_rows``.
         """
         waiting: set[str] = set()
         settled: set[str] = set()
@@ -2313,6 +2320,9 @@ class AlphaLabService:
                 gone = key not in held and key not in waiting and (age is None or age >= grace_days)
                 if index == 0 and gone and self._entry_order_still_working(row, age):
                     gone = False
+                if (index > 0 or gone) and not self._entry_order_cleared(row, age):
+                    keep.append(row)        # its entry order is still open at the broker
+                    continue
                 if index > 0 or gone:
                     with connect(self.db_path) as conn:
                         AlphaLabRepository(conn).mark_trade_unreconciled(int(row["id"]))
@@ -2328,11 +2338,15 @@ class AlphaLabService:
     def _entry_order_still_working(self, trade: dict[str, Any], age_days: float | None) -> bool:
         """True while a row's entry order may still fill, so the row is not retired early.
 
-        Entries are day orders (crypto fills at once), so after a day the
-        answer is no without asking. If the broker cannot be asked, the row is
-        kept for now.
+        Stock and option entries are day orders, so after a day the answer is
+        no without asking. Crypto entries are open-ended orders in a market
+        that never closes: one still unfilled after the grace period is not
+        waited for (it is cancelled when its row is retired). If the broker
+        cannot be asked, the row is kept for now.
         """
         if age_days is None or age_days >= 1.0:
+            return False
+        if "/" in str(trade.get("ticker") or ""):
             return False
         with connect(self.db_path) as conn:
             order_id = AlphaLabRepository(conn).entry_order_id_for_trade(int(trade["id"]))
@@ -2343,6 +2357,55 @@ class AlphaLabService:
         except Exception:
             return True
         return str(order.get("status") or "").lower() in _ORDER_WORKING_STATES
+
+    def _entry_order_cleared(self, trade: dict[str, Any], age_days: float | None) -> bool:
+        """Make sure a row about to be retired leaves no open entry order behind.
+
+        An entry order that outlives its row can fill later into a position
+        the system has no row for. So an order the broker still has open is
+        cancelled before the row is retired. Returns False when the order is
+        open and could not be cancelled (or, in the row's first day, when the
+        broker could not say): the row is kept and tried again next pass.
+        After a day an unreadable order no longer holds the row back, but an
+        alert says the order was never checked.
+        """
+        with connect(self.db_path) as conn:
+            order_id = AlphaLabRepository(conn).entry_order_id_for_trade(int(trade["id"]))
+        if not order_id:
+            return True
+        symbol = str(trade.get("ticker") or "")
+        try:
+            broker = self._broker(dry_run=False)
+            order = broker.get_order(order_id) or {}
+        except Exception as exc:
+            if age_days is not None and age_days < 1.0:
+                return False
+            self._alert_entry_order_left_open(
+                symbol, order_id, f"the broker could not say whether it is still open ({str(exc)[:100]})")
+            return True
+        if str(order.get("status") or "").lower() not in _ORDER_WORKING_STATES:
+            return True
+        try:
+            broker.cancel_order(order_id)
+        except Exception as exc:
+            self._alert_entry_order_left_open(
+                symbol, order_id, f"it is still open and could not be cancelled ({str(exc)[:100]})")
+            return False
+        return True
+
+    def _alert_entry_order_left_open(self, symbol: str, order_id: str, detail: str) -> None:
+        """An entry order that may still be open with no trade behind it must not be silent."""
+        try:
+            self.notifications.notify_event(
+                "WATCH",
+                f"Entry order may be left open: {symbol}",
+                f"The order that opened {symbol} never became a position, and {detail}. "
+                "If it fills later the account will hold a position the system is not tracking.",
+                source="exit-manager",
+                dedup_key=f"entry-left-open:{order_id}",
+            )
+        except Exception:
+            pass
 
     @staticmethod
     def _order_fill(order: dict[str, Any]) -> tuple[float | None, float | None]:
