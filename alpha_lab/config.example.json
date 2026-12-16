@@ -75,6 +75,7 @@
       "max_equity_pct_per_trade": 0.01,
       "max_trades_per_day": 60,
       "max_open_positions": 80,
+      "max_daily_loss_usd": 300,
       "approved_tickers": [
         "NVDA",
         "AMD",
@@ -198,10 +199,11 @@
       "min_confidence": 0.6,
       "max_position_size_usd": 250,
       "max_trades_per_day": 60,
-      "max_open_positions": 80
+      "max_open_positions": 80,
+      "max_daily_loss_usd": 300
     },
     "option_risk": {
-      "max_position_size_usd": 1000,
+      "max_position_size_usd": 200,
       "max_equity_pct_per_trade": 0.02
     },
     "max_holding_days": 7,
@@ -212,7 +214,7 @@
       "min_actionability": 2.0
     },
     "options": {
-      "stop_loss_pct": 0.5,
+      "stop_loss_pct": 0.3,
       "take_profit_pct": 1.0,
       "max_holding_days": 7,
       "close_at_dte": 2,

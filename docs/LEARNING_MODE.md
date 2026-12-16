@@ -40,7 +40,8 @@ arming switches are set. See "The arming rule" below.
 | Radar floor | 68 / 0.75 / 3.5 | 50 / 0.60 / 2.0; added ideas are tagged `learning funnel` |
 | Equity limits | confidence 0.75, up to $1,900 or 2% of equity, 31 tickers | confidence 0.60, up to $500 or 1% of equity, 116 tickers |
 | Crypto limits | confidence 0.75, up to $250 | confidence 0.60, up to $250 |
-| Option limits | one contract up to $1,900 or 2% | one contract up to $1,000 or 2% |
+| Option limits | one contract up to $1,900 or 2% | one contract up to $200 |
+| Day stop | 3% of the account (2% for crypto) | the same, plus a dollar stop: no new trades once the day is down $300 |
 | Orders per day | 10 (crypto 3) | 60 |
 | Open positions | 50 (crypto 25) | 80 |
 | Alpha gate (composite 70+) | enforced for paper orders | recorded, not enforced; each trade is labelled `core` (passed) or `learning` (did not) |
@@ -62,11 +63,41 @@ Exit rules in learning mode:
 |---|---|---|---|---|
 | Shares | 4% against | 8% in favour | 7 days | shorts are judged on their own result |
 | Crypto | 3% against | 6% in favour | 3 days | |
-| Options | premium down 50% | premium up 100% | 7 days | closed when 2 or fewer trading days remain to expiry |
+| Options | premium down 30% | premium up 100% | 7 days | closed when 2 or fewer trading days remain to expiry |
 
 All numbers live in the `learning` block of `alpha_lab/config.example.json`
 (the live risk config, despite the file name). A number that is missing or not
 a number falls back to the default shown here.
+
+### Loss caps
+
+Three numbers bound how much the mode can lose. `python -m alpha_lab.learning`
+prints them under `loss_caps`.
+
+| Cap | Where it is set | What it does |
+|---|---|---|
+| Day stop, $300 | `learning.risk.max_daily_loss_usd` and `learning.crypto_risk.max_daily_loss_usd` | Once the account is down this much since the last close, open and closed positions both counted, no new learning trade is opened until the next session. Exits keep running. |
+| Option cost, $200 | `learning.option_risk.max_position_size_usd` | The most one contract may cost. A bought option cannot lose more than it cost, so this is also the most one option trade can lose. Dearer contracts are refused and the share trade still goes ahead. |
+| Option stop, 30% | `learning.options.stop_loss_pct` | A contract is sold once its quoted price is 30% under what was paid. |
+
+The day stop shows in the gate record as `daily_drawdown`, the same gate as the
+percentage stop, with the dollar figures when the dollar stop is the tighter
+of the two.
+
+What the caps do not promise:
+
+- The day stop blocks new trades. It does not close what is already open, so
+  the day can end lower than $300 down if open positions keep falling before
+  their own stops close them.
+- The option stop is checked on each exit pass against a quoted price. A
+  contract that gaps down between passes, or overnight, is sold below the 30%
+  line. The $200 cost cap is the limit that always holds.
+- The day is measured from the broker's last recorded close, so crypto moves
+  over a weekend count against the next session's $300.
+
+Applying a tighter option stop to an account that already holds contracts
+sells, on the next exit pass, every contract already down more than the new
+stop.
 
 ## The arming rule
 
@@ -88,11 +119,14 @@ a number falls back to the default shown here.
   refusal on its record needs a fresh human approval even if it is later put
   back up for review.
 - The daily drawdown stop (3%; 2% for crypto), the per-trade size cap, the
-  open-position cap and the daily order cap all bind.
+  open-position cap and the daily order cap all bind. Learning mode adds its
+  own dollar stop for the day on top of the percentage one; it never widens it.
 - Ideas with no direction (neutral) are not traded.
 - A `learning` block that is missing, misspelled or empty fails closed: the
   decision engine raises a config error instead of trading under the standing
-  limits. Each learning block must state its own `max_position_size_usd`.
+  limits. Each learning block must state its own `max_position_size_usd`,
+  and every learning profile must carry `max_daily_loss_usd`, so a misspelled
+  key cannot leave the mode trading under the percentage stop alone.
 
 ## Turning it on (operator steps on the Mac mini)
 
@@ -237,3 +271,7 @@ gates opened. Each one either tightens a rule or corrects a record.
   can close a day earlier than needed around a holiday.
 - The 116-name list and the lowered floors are starting points chosen by
   judgment, not by measurement. The report is what should change them.
+- The loss caps ($300 a day, $200 a contract, 30% option stop) were chosen
+  after one losing session, not measured. A 30% stop on short-dated contracts
+  may close many trades on ordinary swings; the report's option rows are the
+  place to check that.

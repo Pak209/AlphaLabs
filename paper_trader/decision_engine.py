@@ -97,6 +97,7 @@ def evaluate_signal(
         "equity": equity_raw,
         "last_equity": last_equity_raw,
         "drawdown_pct": round((last_equity_raw - equity_raw) / last_equity_raw, 6) if equity_raw > 0 and last_equity_raw > 0 else None,
+        "daily_loss_usd": round(last_equity_raw - equity_raw, 2) if equity_raw > 0 and last_equity_raw > 0 else None,
         "signal": {"ticker": signal.ticker, "bias": signal.bias, "confidence": signal.confidence,
                    "timeframe": signal.timeframe, "asset_type": signal.asset_type, "source": signal.source},
         "config": {
@@ -104,6 +105,7 @@ def evaluate_signal(
             "max_open_positions": config.max_open_positions,
             "max_trades_per_day": config.max_trades_per_day,
             "max_daily_drawdown_pct": config.max_daily_drawdown_pct,
+            "max_daily_loss_usd": config.max_daily_loss_usd,
             "max_position_size_usd": config.max_position_size_usd,
             "max_equity_pct_per_trade": config.max_equity_pct_per_trade,
             "allow_short": config.allow_short,
@@ -186,11 +188,21 @@ def evaluate_signal(
         "max trades per day reached",
         observed=orders_today, threshold=config.max_trades_per_day, comparator="<",
     )
+    # The record shows whichever day stop binds first for this account: the
+    # dollar one when the profile sets it and it is the tighter of the two,
+    # else the percentage one. The gate name and reason stay the same.
+    dollar_stop_binds = (
+        config.max_daily_loss_usd is not None
+        and last_equity_raw > 0
+        and config.max_daily_loss_usd < config.max_daily_drawdown_pct * last_equity_raw
+    )
     gate(
         "daily_drawdown",
         not _daily_drawdown_exceeded(account, config),
         "max daily drawdown reached",
-        observed=gate_context["drawdown_pct"], threshold=config.max_daily_drawdown_pct, comparator="<",
+        observed=gate_context["daily_loss_usd"] if dollar_stop_binds else gate_context["drawdown_pct"],
+        threshold=config.max_daily_loss_usd if dollar_stop_binds else config.max_daily_drawdown_pct,
+        comparator="<",
     )
 
     if reasons:
@@ -335,11 +347,17 @@ def _position_key(symbol: str) -> str:
 
 
 def _daily_drawdown_exceeded(account: dict[str, Any], config: RiskConfig) -> bool:
+    """True once the day's loss reaches either stop: the percentage one, or the
+    dollar one when the profile sets it. Both measure equity now against equity
+    at the last close, so open and closed positions count alike."""
     equity = float(account.get("equity", 0) or 0)
     last_equity = float(account.get("last_equity", 0) or 0)
     if equity <= 0 or last_equity <= 0:
         return False
-    return (last_equity - equity) / last_equity >= config.max_daily_drawdown_pct
+    loss = last_equity - equity
+    if loss / last_equity >= config.max_daily_drawdown_pct:
+        return True
+    return config.max_daily_loss_usd is not None and loss >= config.max_daily_loss_usd
 
 
 def serialize_decision(decision: Decision) -> dict[str, Any]:

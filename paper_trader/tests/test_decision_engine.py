@@ -156,6 +156,56 @@ def test_rejects_daily_drawdown(tmp_path: Path):
     assert "max daily drawdown reached" in decision.reasons
 
 
+# ─── Dollar stop for the day (optional; on top of the percentage stop) ───
+
+def dollar_stop_config(limit):
+    base = config()
+    return RiskConfig(**{**base.__dict__, "max_daily_loss_usd": limit})
+
+
+def daily_gate(decision):
+    return next(record for record in decision.gate_results if record["gate"] == "daily_drawdown")
+
+
+def test_dollar_day_stop_rejects_inside_the_percentage_stop(tmp_path: Path):
+    # Down $300 of $100,000 is 0.3%, well inside the 3% stop.
+    broker = FakeBroker(account={"equity": "99700", "last_equity": "100000"})
+    decision = evaluate_signal(signal(), dollar_stop_config(300.0), broker, AuditLog(tmp_path / "log.jsonl"))
+    assert decision.accepted is False
+    assert decision.reasons == ["max daily drawdown reached"]
+    record = daily_gate(decision)
+    assert record["passed"] is False
+    assert record["observed"] == 300.0 and record["threshold"] == 300.0
+    assert decision.gate_context["daily_loss_usd"] == 300.0
+    assert decision.gate_context["config"]["max_daily_loss_usd"] == 300.0
+
+
+def test_dollar_day_stop_allows_a_smaller_loss_and_a_gain(tmp_path: Path):
+    for equity in ("99700.01", "100000", "101500"):
+        broker = FakeBroker(account={"equity": equity, "last_equity": "100000"})
+        decision = evaluate_signal(signal(), dollar_stop_config(300.0), broker,
+                                   AuditLog(tmp_path / f"{equity}.jsonl"), dry_run=True)
+        assert decision.accepted is True, equity
+
+
+def test_without_a_dollar_stop_only_the_percentage_stop_applies(tmp_path: Path):
+    broker = FakeBroker(account={"equity": "97100", "last_equity": "100000"})      # down $2,900, 2.9%
+    decision = evaluate_signal(signal(), config(), broker, AuditLog(tmp_path / "log.jsonl"), dry_run=True)
+    assert decision.accepted is True
+    assert config().max_daily_loss_usd is None
+    record = daily_gate(decision)
+    assert record["observed"] == 0.029 and record["threshold"] == 0.03
+
+
+def test_percentage_stop_still_binds_when_the_dollar_stop_is_looser(tmp_path: Path):
+    # A $50,000 dollar stop on a $100,000 account never binds before 3% does.
+    broker = FakeBroker(account={"equity": "96000", "last_equity": "100000"})
+    decision = evaluate_signal(signal(), dollar_stop_config(50000.0), broker, AuditLog(tmp_path / "log.jsonl"))
+    assert decision.accepted is False
+    record = daily_gate(decision)
+    assert record["observed"] == 0.04 and record["threshold"] == 0.03
+
+
 # ─── Gate-trace telemetry (observability only; decisions must be unchanged) ───
 
 def test_accepted_decision_records_all_gates_passed(tmp_path: Path):

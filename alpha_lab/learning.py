@@ -27,6 +27,12 @@ drawdown stop, the per-trade size cap, the open-position cap and the daily
 trade cap all still bind. With the switch off, nothing in this module has any
 effect.
 
+Loss caps. The learning profiles also carry a dollar stop for the day
+(``max_daily_loss_usd``): once the account is down that much since the last
+close, no new learning trade is opened until the next session, while the exits
+keep running. One option contract may cost at most the ``option_risk`` dollar
+cap, which is also the most that trade can lose.
+
 ``ALPHALAB_LEARNING_MODE=wind_down`` stops new learning trades and keeps the
 learning exits running, so open positions (option contracts included) are
 closed by their stops, targets and time limits instead of being left alone.
@@ -55,7 +61,7 @@ DEFAULTS: dict[str, Any] = {
     "crypto_max_holding_days": 3,
     "radar": {"min_catalyst_score": 50, "min_confidence": 0.60, "min_actionability": 2.0},
     "options": {
-        "stop_loss_pct": 0.50,
+        "stop_loss_pct": 0.30,
         "take_profit_pct": 1.00,
         "max_holding_days": 7,
         "close_at_dte": 2,
@@ -272,6 +278,25 @@ def status(config_path: str | Path = "alpha_lab/config.example.json") -> dict[st
         "max_holding_days": cfg["max_holding_days"],
         "crypto_max_holding_days": cfg["crypto_max_holding_days"],
         "option_styles": [style["name"] for style in cfg["options"]["styles"]],
+        "loss_caps": _loss_caps(cfg),
+    }
+
+
+def _loss_caps(cfg: dict[str, Any]) -> dict[str, Any]:
+    """The three numbers that bound a learning-mode loss, as the config states them.
+
+    Display only. The decision engine reads the same values through
+    ``paper_trader.config.load_config``, which validates them; a value that is
+    absent here shows as ``None`` instead of raising.
+    """
+    def stated(block: str, key: str) -> Any:
+        section = cfg.get(block)
+        return section.get(key) if isinstance(section, dict) else None
+
+    return {
+        "max_daily_loss_usd": stated("risk", "max_daily_loss_usd"),
+        "option_max_cost_usd": stated("option_risk", "max_position_size_usd"),
+        "option_stop_loss_pct": cfg["options"]["stop_loss_pct"],
     }
 
 

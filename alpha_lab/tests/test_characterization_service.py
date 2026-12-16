@@ -321,7 +321,7 @@ GATE_RECORD_KEYS = {"stage", "gate", "passed", "observed", "threshold",
                     "comparator", "detail"}
 GATE_CONTEXT_KEYS = {"open_positions", "position_tickers", "has_position_in_ticker",
                      "orders_submitted_today", "market_open", "equity", "last_equity",
-                     "drawdown_pct", "signal", "config"}
+                     "drawdown_pct", "daily_loss_usd", "signal", "config"}
 
 
 def _decide(signal: Signal, config: RiskConfig, tmp_path, broker=None, option=None):
@@ -357,7 +357,7 @@ def test_accepted_equity_decision_payload(tmp_path):
                                                       "timeframe", "asset_type", "source"}
     assert set(payload["gate_context"]["config"]) == {
         "min_confidence", "max_open_positions", "max_trades_per_day",
-        "max_daily_drawdown_pct", "max_position_size_usd",
+        "max_daily_drawdown_pct", "max_daily_loss_usd", "max_position_size_usd",
         "max_equity_pct_per_trade", "allow_short", "approved_tickers_count"}
 
 

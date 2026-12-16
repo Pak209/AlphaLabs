@@ -79,6 +79,7 @@ def build_ops_router(lab) -> APIRouter:
                     "stop_loss_pct": c.stop_loss_pct,
                     "take_profit_pct": c.take_profit_pct,
                     "max_daily_drawdown_pct": c.max_daily_drawdown_pct,
+                    "max_daily_loss_usd": c.max_daily_loss_usd,
                     "allow_short": c.allow_short}
 
         return {
