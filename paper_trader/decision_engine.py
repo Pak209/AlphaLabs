@@ -273,7 +273,9 @@ def evaluate_signal(
     # with "day" (422 otherwise), so a swing idea sized by notional could never
     # be placed with "gtc". These are market orders sent while the market is
     # open and fill at once, so "day" changes nothing about how long a
-    # position is held.
+    # position is held. A crypto entry that does not fill would rest at the
+    # broker indefinitely as "gtc"; the exit pass cancels it once its grace
+    # period is over (AlphaLabService._reconcile_open_trades).
     time_in_force = "gtc" if signal.asset_type == "crypto" else "day"
     order_payload: dict[str, Any] = {
         "symbol": signal.ticker,

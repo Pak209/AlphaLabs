@@ -174,6 +174,11 @@ class AlpacaClient:
         self.confirm_paper_account()
         return self._request("DELETE", "/v2/orders")
 
+    def cancel_order(self, order_id: str) -> Any:
+        """Cancel one open order. Alpaca refuses (422) once it can no longer be cancelled."""
+        self.confirm_paper_account()
+        return self._request("DELETE", f"/v2/orders/{order_id}")
+
     def confirm_paper_account(self) -> dict[str, Any]:
         assert_paper_base_url(self.credentials.base_url)
         account = self.get_account()

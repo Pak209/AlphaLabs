@@ -90,6 +90,14 @@ class SimulatedPaperBroker:
     def get_order(self, order_id: str) -> dict[str, Any]:
         return self._orders_by_id[order_id]
 
+    def cancel_order(self, order_id: str) -> dict[str, Any]:
+        """Cancel an order that has not filled. A filled one cannot be cancelled."""
+        order = self._orders_by_id[order_id]
+        if str(order.get("status")) == "filled":
+            raise RuntimeError("422 order is not cancelable")
+        order["status"] = "canceled"
+        return {}
+
     def close_position(self, symbol: str) -> dict[str, Any]:
         symbol = symbol.upper()
         position = self._positions.pop(symbol, None)

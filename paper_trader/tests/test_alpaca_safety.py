@@ -76,3 +76,32 @@ def test_stock_price_is_none_when_no_host_has_a_trade(monkeypatch):
     monkeypatch.setattr("paper_trader.alpaca_client.urlopen", fake_urlopen)
 
     assert _paper_client().get_latest_trade_price("AAPL") is None
+
+
+def test_cancelling_one_order_checks_the_account_then_deletes_only_that_order(monkeypatch):
+    seen = []
+
+    def fake_urlopen(request, timeout=20):
+        seen.append((request.get_method(), request.full_url))
+        if request.get_method() == "GET":
+            return _Reply(b'{"trading_blocked": false, "account_blocked": false}')
+        return _Reply(b"")                                   # Alpaca answers 204 with no body
+
+    monkeypatch.setattr("paper_trader.alpaca_client.urlopen", fake_urlopen)
+
+    assert _paper_client().cancel_order("abc-123") == {}
+    assert seen == [("GET", "https://paper-api.alpaca.markets/v2/account"),
+                    ("DELETE", "https://paper-api.alpaca.markets/v2/orders/abc-123")]
+
+
+def test_the_simulated_broker_cancels_only_an_order_that_has_not_filled():
+    from paper_trader.simulated_broker import SimulatedPaperBroker
+
+    broker = SimulatedPaperBroker()
+    filled = broker.place_order({"symbol": "NVDA", "side": "buy", "qty": 1})
+    with pytest.raises(RuntimeError):
+        broker.cancel_order(filled["id"])
+
+    broker.get_order(filled["id"])["status"] = "new"
+    broker.cancel_order(filled["id"])
+    assert broker.get_order(filled["id"])["status"] == "canceled"
