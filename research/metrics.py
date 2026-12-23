@@ -47,6 +47,57 @@ def mean_interval(values: list[float]) -> dict[str, float] | None:
             "high": round(mean + half, 4), "n": n}
 
 
+def _t_critical_95(df: float) -> float:
+    """Two-sided 95% critical value of Student's t (series expansion in 1/df)."""
+    df = max(1.0, df)
+    z = Z95
+    return (z + (z ** 3 + z) / (4 * df) + (5 * z ** 5 + 16 * z ** 3 + 3 * z) / (96 * df ** 2)
+            + (3 * z ** 7 + 19 * z ** 5 + 17 * z ** 3 - 15 * z) / (384 * df ** 3))
+
+
+def overlap_mean_interval(values: list[float], lag: int) -> dict[str, float] | None:
+    """Mean of a day-ordered series with a 95% interval that allows for overlap.
+
+    A five-session return measured from Monday shares four sessions with the
+    one measured from Tuesday, so neighbouring days are not separate pieces of
+    evidence and the plain interval is too narrow. This one:
+
+    - adds the covariance between days up to ``lag`` apart at full weight
+      (Hansen and Hodrick's estimator for overlapping horizons), and never
+      uses less than the plain variance;
+    - cross-checks that against the spread of the means of non-overlapping
+      stretches of ``lag + 1`` days, and keeps whichever is wider;
+    - takes its critical value from Student's t with as many degrees of
+      freedom as there are non-overlapping stretches, ``n / (lag + 1) - 1``.
+
+    Every choice errs on the side of a wider interval.
+    """
+    n = len(values)
+    if n == 0:
+        return None
+    mean = sum(values) / n
+    lag = max(0, int(lag))
+    if n < 3 or n < 2 * (lag + 1):
+        return {"mean": round(mean, 4), "low": None, "high": None, "n": n}
+    centred = [v - mean for v in values]
+    gamma0 = sum(c * c for c in centred) / (n - 1)
+    long_run = gamma0
+    for k in range(1, lag + 1):
+        long_run += 2.0 * sum(centred[t] * centred[t + k] for t in range(n - k)) / (n - 1)
+    variance = max(long_run, gamma0) / n
+    # Second opinion: cut the series into stretches that do not overlap and
+    # treat each stretch's mean as one observation. Keep the wider answer.
+    size = lag + 1
+    batches = [sum(values[i:i + size]) / size for i in range(0, n - size + 1, size)]
+    if len(batches) >= 3:
+        centre = sum(batches) / len(batches)
+        spread = sum((b - centre) ** 2 for b in batches) / (len(batches) - 1)
+        variance = max(variance, spread / len(batches))
+    half = _t_critical_95(n / (lag + 1) - 1) * math.sqrt(variance)
+    return {"mean": round(mean, 4), "low": round(mean - half, 4),
+            "high": round(mean + half, 4), "n": n}
+
+
 def _labeled(rows: list[dict[str, Any]], label_key: str) -> list[dict[str, Any]]:
     return [r for r in rows if isinstance(r.get(label_key), (int, float))]
 

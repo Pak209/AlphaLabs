@@ -113,6 +113,12 @@ What is recorded and what is assumed:
 A new idea for settings is a new experiment with its own spec. Once the locked
 window has been read, it is no longer unseen data for anything tried after.
 
+The fetcher also takes `--symbols-file` (one symbol per line), `--min-sessions`,
+`--skip-failures` (record a symbol that cannot be fetched and carry on) and
+`--adjustment`. Use `raw` (the default) for work inside one day and `all` for
+returns across days, and keep the two in separate directories: the file name
+does not say which it is. `research/README.md` shows the EXP-0004 commands.
+
 ## What is modeled and what is not (long calls, EXP-0002)
 
 - **Entry price: modeled.** Implied vol = volatility index x `iv_multiplier`.
