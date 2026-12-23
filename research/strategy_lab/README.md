@@ -9,6 +9,11 @@ It is offline and read-only by construction: stdlib only, no runtime imports
 (the import-boundary suite covers it), no production database, no broker, no
 orders. A result here is evidence for a human decision, never a change.
 
+One script is not offline: `fetch_intraday_bars.py` downloads price bars with
+the account's market-data keys. It sends GET requests to the market-data host
+only and has no way to place an order. Because it uses a credential, running
+it needs a human's go-ahead each time (see Escalation below).
+
 ## What is here
 
 ```
@@ -19,6 +24,11 @@ strategy_lab/
   report.py             # metric battery (Wilson / mean intervals from research.metrics)
   run_strategy.py       # spec → validation report (md + json)
   fetch_public_data.py  # public S&P 500 + VIX daily closes → market_cache/ (gitignored)
+  intraday.py           # 5-minute bar loader, regular New York session, fingerprint
+  opening_range.py      # opening-range breakout → at most one trade a day
+  overfit.py            # three "is the best result just luck?" checks
+  run_orb.py            # opening-range spec → report; keeps a locked window closed
+  fetch_intraday_bars.py  # 5-minute bars → market_cache/intraday/ (needs data keys)
   findings/             # committed evidence packs (public data only)
 ```
 
@@ -42,7 +52,68 @@ Reports land in `research/validation/EXP-NNNN-<utc-stamp>.{md,json}`. Verdicts
 are the telemetry runner's: `INSUFFICIENT_DATA` or `READY_FOR_REVIEW`. The
 spec's decision rule is applied by a human and recorded in the handoff log.
 
-## What is modeled and what is not
+## Opening-range breakout (EXP-0003)
+
+The rule: mark the high and low of the first 15, 30 or 60 minutes, then trade
+the first move one cent beyond that range. The stop is on the other side of
+the range. The trade is closed at a target, at the stop, or at 15:55 New York
+time. One trade a day at most, no leverage.
+
+The method is the point. The settings are chosen on 2023-24 only. 2025-26
+stays locked until that choice is fixed, and is then read once.
+
+```bash
+# 1. Five-minute bars for QQQ, SPY and GLD (needs the market-data keys in the
+#    environment; ask a human first)
+.venv/bin/python3 -m research.strategy_lab.fetch_intraday_bars --symbols QQQ SPY GLD
+
+# 2. Tuning window only. Check the data lines and the sample gates.
+.venv/bin/python3 -m research.strategy_lab.run_orb \
+    research/experiments/EXP-0003-opening-range-breakout.json \
+    --bars-dir research/strategy_lab/market_cache/intraday
+
+# 3. Open the locked window. Do this once.
+.venv/bin/python3 -m research.strategy_lab.run_orb \
+    research/experiments/EXP-0003-opening-range-breakout.json \
+    --bars-dir research/strategy_lab/market_cache/intraday --unlock-test
+
+# Tests (synthetic bars; no network)
+.venv/bin/python3 -m pytest research/tests/test_opening_range.py -q
+```
+
+Without `--unlock-test` the bars after the tuning window are dropped as they
+are loaded, so no part of the run can see them. Verdicts are `TRAIN_ONLY`,
+`READY_FOR_REVIEW` or `INSUFFICIENT_DATA`.
+
+What the report shows for each symbol:
+
+- every variant on the tuning window, and which one has the best Sharpe ratio;
+- three checks of whether that best result is more than luck:
+  probability of backtest overfitting (passes at 5% or less), a reality check
+  against holding cash (passes under p = 0.05) and the deflated Sharpe ratio
+  (passes at 0.95 or more);
+- with the locked window open: the chosen variant on unseen data, how many of
+  the other variants beat it there, the same variant at three times the cost,
+  and the three inputs to the decision rule.
+
+What is recorded and what is assumed:
+
+- **Prices: recorded.** Five-minute bars from the market-data feed named in
+  `SOURCES.json`. The single-exchange feed (`iex`) sees a small share of
+  trades, so its highs and lows can differ from the full market by a few
+  cents; prefer `sip`.
+- **Fills: assumed.** Entries and stops fill at the level, or at the bar's
+  open when price gaps past it, plus slippage. A real stop order can fill
+  worse in a fast market.
+- **Order of prices inside a bar: unknown.** Every case that depends on it is
+  counted against the strategy (see `opening_range.py`).
+- **No leverage.** Futures, margin and leveraged funds multiply the losses
+  shown here as much as the gains, and add ways to lose more than the stake.
+
+A new idea for settings is a new experiment with its own spec. Once the locked
+window has been read, it is no longer unseen data for anything tried after.
+
+## What is modeled and what is not (long calls, EXP-0002)
 
 - **Entry price: modeled.** Implied vol = volatility index x `iv_multiplier`.
   This decides which strike a given premium buys, and it is the main source

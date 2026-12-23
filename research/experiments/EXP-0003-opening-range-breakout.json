@@ -1,0 +1,64 @@
+{
+  "id": "EXP-0003",
+  "title": "Does an opening-range breakout tuned on 2023-24 still make money on 2025-26 (QQQ, SPY, GLD)?",
+  "class": "D",
+  "status": "registered",
+  "owner": "Pak",
+  "registered_at": "2026-12-22",
+  "runner": "research.strategy_lab.run_orb",
+  "hypothesis": "For each of QQQ, SPY and GLD, the opening-range breakout variant with the best Sharpe ratio on 2023-01-01 to 2024-12-31 keeps a positive mean net return per trading day on 2025-01-01 to 2026-12-31, after costs and without leverage. Primary metric: mean net return per trading day of that chosen variant on the locked window. Expected direction if the claim is true: positive, with the 95% interval excluding zero.",
+  "rationale": "A widely shared video backtests this rule on Nasdaq futures, picks the best of 100,000 settings on 2023-24, and shows that choice dropping from first place to behind more than 17,000 others on 2025-26. The method in the video is the part worth copying: tune on one period, keep a later period locked, and measure how much of the tuned result is luck. The paper account has no futures, so the liquid funds stand in: QQQ for the Nasdaq, SPY for the S&P 500, GLD for gold. GLD is included because the operator asked whether gold is predictable enough to trade; this measures that on unleveraged prices before any leverage is considered.",
+  "leakage_checklist": {
+    "inputs_available_at_decision_time": true,
+    "labels_are_strictly_forward": true,
+    "no_survivorship_filter_in_population": true,
+    "legacy_rows_excluded_from_distributions": true
+  },
+  "population": {
+    "table": "strategy_backtest",
+    "note": "Every regular session in the window with usable 5-minute bars is in the population. A session is dropped for all variants when its bars are too thin to measure an opening range; no session is dropped because of its outcome. A day on which a variant does not trade counts as a return of zero."
+  },
+  "variable": { "key": "net_return" },
+  "label": { "key": "net_return", "hit_key": "made_money" },
+  "analyses": [ { "type": "strategy_backtest" } ],
+  "strategy": {
+    "kind": "opening_range_breakout",
+    "symbols": ["QQQ", "SPY", "GLD"],
+    "bar_minutes": 5,
+    "train": { "start": "2023-01-01", "end": "2024-12-31" },
+    "locked": { "start": "2025-01-01", "end": "2026-12-31" },
+    "base": {
+      "stop_range_multiple": 1.0,
+      "exit_time": "15:55",
+      "tick": 0.01,
+      "slippage_bps_per_side": 1.0
+    },
+    "grid": {
+      "range_minutes": [15, 30, 60],
+      "target_r": [1.0, 2.0, null],
+      "direction": ["both", "long"]
+    },
+    "primary": "r30_t2_both",
+    "selection": { "metric": "sharpe", "window": "train" },
+    "stress_slippage_bps_per_side": 3.0,
+    "position_dollars": 500,
+    "overfit_checks": {
+      "pbo_blocks": 16,
+      "reality_check_resamples": 1000,
+      "reality_check_mean_block_days": 10,
+      "seed": 20261222
+    }
+  },
+  "sample_gates": {
+    "min_train_sessions": 400,
+    "min_locked_sessions": 300,
+    "min_locked_trades": 100
+  },
+  "decision_rule": "Applied to each symbol separately. Propose a paper (shadow, P2) trial of the chosen variant only if, on the locked window, (1) the 95% interval of its mean net return per trading day has a lower bound above zero, (2) every calendar year in the locked window is positive, and (3) its total return stays positive at 3 basis points of slippage per side. If the chosen variant failed two or more of the three tuning-window overfitting checks, a pass on (1) to (3) is reported but needs a second unseen period, collected after this run, before any shadow work. If any of (1) to (3) fails, the opening-range breakout is rejected for that symbol with these settings. Trying other settings is a new pre-registered experiment, and this locked window no longer counts as unseen data for it. The 18 variants per symbol are all listed in strategy.grid; variants other than the chosen one are exploratory. `r30_t2_both` (30-minute range, stop on the other side, target twice the stop, both directions) is the video's example and is reported as a fixed reference that involves no choosing.",
+  "guardrails": [
+    "No change to any runtime code, gate, threshold, approval flow, or symbol list follows from this experiment by itself",
+    "No leverage is modeled; a result here says nothing about futures, margin or leveraged funds",
+    "The locked window is opened once, with --unlock-test, after the tuning-window run has been read"
+  ],
+  "never_loosen_ack": "This experiment does not propose changing any control on the CALIBRATION_PLAN never-loosen list. It places no orders and proposes none; any paper trial that follows needs explicit human approval."
+}
