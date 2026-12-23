@@ -288,6 +288,9 @@ gates opened. Each one either tightens a rule or corrects a record.
 - Cancelling a single entry order uses Alpaca's documented request for it and
   has not been called against the real paper API from here. Watch for "Entry
   order may be left open" alerts after the first unfilled crypto entry.
-- A crypto symbol the paper account never fills (HYPE/USD so far) is still
-  tried again on every scanner cooldown. Each try now ends in a cancelled
-  order and an `unreconciled` row instead of an order left at the broker.
+- HYPE/USD was taken out of the crypto list (`CRYPTO_COINS` and
+  `crypto_risk.approved_tickers`) because the paper account never fills it.
+  Any other coin the paper account does not fill would be tried again on
+  every scanner cooldown, each try ending in a cancelled order and an
+  `unreconciled` row. Many such rows in a short time also push older trades
+  out of the dashboard's trade list, which shows the newest 100 only.

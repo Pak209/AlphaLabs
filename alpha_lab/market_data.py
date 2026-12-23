@@ -19,9 +19,13 @@ CRYPTO_COINS: dict[str, dict[str, str]] = {
     "ETH/USD": {"coingecko_id": "ethereum", "name": "Ethereum", "symbol": "ETH"},
     "SOL/USD": {"coingecko_id": "solana", "name": "Solana", "symbol": "SOL"},
     "LINK/USD": {"coingecko_id": "chainlink", "name": "Chainlink", "symbol": "LINK"},
-    "HYPE/USD": {"coingecko_id": "hyperliquid", "name": "Hyperliquid", "symbol": "HYPE"},
     "DOGE/USD": {"coingecko_id": "dogecoin", "name": "Dogecoin", "symbol": "DOGE"},
 }
+# HYPE/USD was here until Dec 2026. Alpaca lists it as tradable, but its paper
+# account accepts the order and never fills it: 62 entries were sent and
+# cancelled over one weekend, none filled. Put a coin back only after a paper
+# order for it has been seen to fill. It must also be in
+# crypto_risk.approved_tickers in the config to be traded.
 CRYPTO_ALLOWLIST = tuple(CRYPTO_COINS.keys())
 _CRYPTO_ALIASES = {
     alias: canonical
