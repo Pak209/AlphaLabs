@@ -746,7 +746,7 @@ class AlphaLabService:
             return {"idea": self._with_business_brief(repo.get_idea(created["id"])), "explanation": explanation, "btc": market}
 
     def generate_after_hours_crypto_ideas(self) -> dict[str, Any]:
-        """Generate one after-hours idea per Alpaca-tradeable coin (BTC/LINK/HYPE)."""
+        """Generate one after-hours idea per coin in CRYPTO_COINS."""
         results: list[dict[str, Any]] = []
         for ticker in CRYPTO_COINS:
             try:

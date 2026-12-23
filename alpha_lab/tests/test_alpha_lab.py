@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from alpha_lab.database import connect, init_db
+from alpha_lab.market_data import CRYPTO_ALLOWLIST
 from alpha_lab.options_flow import OptionsFlowInputs
 from alpha_lab.repository import AlphaLabRepository
 from alpha_lab.service import AlphaLabService
@@ -509,7 +510,7 @@ def test_poll_weekend_crypto_skips_bearish_long_only_entries(tmp_path: Path, mon
     assert lab.list_ideas() == []
     run = lab.list_scanner_runs()[0]
     reasons = {item["reason"]: item["count"] for item in run["payload"]["top_rejection_reasons"]}
-    assert reasons["no shorts: Alpaca crypto is long-only"] == 6
+    assert reasons["no shorts: Alpaca crypto is long-only"] == len(CRYPTO_ALLOWLIST)
 
 
 def test_poll_weekend_crypto_dedupes_same_ticker_bias_within_window(tmp_path: Path, monkeypatch):
@@ -530,9 +531,9 @@ def test_poll_weekend_crypto_dedupes_same_ticker_bias_within_window(tmp_path: Pa
     monkeypatch.setattr(lab, "_btc_signal_from_market", fake_signal)
 
     first = lab.poll_weekend_crypto(dry_run=True)
-    assert len(first["signals"]) == 6          # full CRYPTO_ALLOWLIST
+    assert len(first["signals"]) == len(CRYPTO_ALLOWLIST)
     ideas_after_first = len(lab.list_ideas())
-    assert ideas_after_first == 6
+    assert ideas_after_first == len(CRYPTO_ALLOWLIST)
 
     # Invariant preserved across the crypto_24_7 rewrite: an immediate repeat
     # poll must not duplicate ideas even when the thesis text changes. The
@@ -543,7 +544,7 @@ def test_poll_weekend_crypto_dedupes_same_ticker_bias_within_window(tmp_path: Pa
     assert len(lab.list_ideas()) == ideas_after_first
     run = lab.list_scanner_runs()[0]
     reasons = {item["reason"]: item["count"] for item in run["payload"]["top_rejection_reasons"]}
-    assert reasons["per-symbol cooldown active"] == 6
+    assert reasons["per-symbol cooldown active"] == len(CRYPTO_ALLOWLIST)
 
 
 def test_poll_live_catalysts_defers_equity_signals_while_market_closed(tmp_path: Path, monkeypatch):

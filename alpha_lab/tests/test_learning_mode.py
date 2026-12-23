@@ -211,6 +211,18 @@ def test_learning_profiles_trade_more_names_more_often_at_smaller_size():
     assert load_config(CONFIG, profile="learning_option").max_position_size_usd == 200.0
 
 
+def test_a_coin_the_paper_account_never_fills_is_in_neither_crypto_list():
+    """HYPE/USD: Alpaca's paper account takes the order and never fills it."""
+    from alpha_lab.market_data import CRYPTO_ALLOWLIST
+
+    assert "HYPE/USD" not in CRYPTO_ALLOWLIST                       # the scanner does not look at it
+    for profile in ("crypto", "learning_crypto"):
+        approved = load_config(CONFIG, profile=profile).approved_tickers
+        assert not {"HYPE/USD", "HYPEUSD"} & approved, profile      # the gate would refuse it anyway
+    # Every coin the scanner looks at can pass the gate.
+    assert set(CRYPTO_ALLOWLIST) <= load_config(CONFIG, profile="learning_crypto").approved_tickers
+
+
 def test_learning_watchlist_covers_every_name_the_scanners_emit():
     approved = load_config(CONFIG, profile="learning").approved_tickers
     assert set(TRENDING_STOCK_UNIVERSE) <= approved
