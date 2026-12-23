@@ -1,0 +1,66 @@
+{
+  "id": "EXP-0004",
+  "title": "Does the alpha score rank stock ideas by what they do next?",
+  "class": "B",
+  "status": "registered",
+  "owner": "Pak",
+  "registered_at": "2026-12-22",
+  "runner": "research.run_score_test",
+  "hypothesis": "Within a trading day, stock ideas with a higher alpha composite score do better over the next five sessions, measured against the market and in the direction the idea called, than ideas with a lower score. Primary metric: the mean over days of the daily rank correlation between the score and the five-session excess return, for decisions dated 2026-08-06 to 2026-12-10. Expected direction if the score works as designed: positive, with the 95% interval above zero. The learning report of 2026-12-18 pointed the other way on 80 closed trades, so the test is two-sided and the decision rule says in advance what each outcome means.",
+  "rationale": "The learning report found that shares which passed the alpha gate lost more per trade than shares below it. That rests on 80 closed paper trades in one week, with stops, position sizes and paper fills mixed in. The score itself is recorded for every idea that reaches the decision path, traded or not: a count made before this spec was written (counts only, no outcomes) found 4,257 scored stock ideas on 49 tickers over 95 trading days since the scoring code last changed on 2026-08-05. The outcome labels already in the database cannot be used: they have no fixed horizon and no market adjustment. So this experiment measures each idea's forward return itself from recorded 5-minute bars, a number nobody has computed or seen before this spec was registered.",
+  "leakage_checklist": {
+    "inputs_available_at_decision_time": true,
+    "labels_are_strictly_forward": true,
+    "no_survivorship_filter_in_population": true,
+    "legacy_rows_excluded_from_distributions": true
+  },
+  "population": {
+    "table": "scored_decisions",
+    "note": "Every stock idea with a direction whose first decision recorded an alpha composite score, accepted or rejected, dry-run or paper. One observation per stock, entry day and direction (the first decision of the day); later repeats are dropped. Crypto and ideas without a direction are left out. Nothing is left out because of its outcome."
+  },
+  "variable": { "key": "composite_score" },
+  "label": { "key": "excess_pct", "hit_key": "beat_market" },
+  "analyses": [ { "type": "score_test" } ],
+  "score_test": {
+    "score_key": "composite_score",
+    "gate": { "min_composite": 70, "tiers": ["tradeable", "high_conviction"] },
+    "benchmark": "SPY",
+    "bar_minutes": 5,
+    "horizons_sessions": [0, 1, 5],
+    "primary_horizon_sessions": 5,
+    "primary_window": "confirmatory",
+    "windows": {
+      "confirmatory": {
+        "start": "2026-08-06",
+        "end": "2026-12-10",
+        "note": "After the last change to the scoring code and before learning mode began placing paper trades. No trade from this period fed the learning report, so it is independent of the finding being tested."
+      },
+      "raised_the_question": {
+        "start": "2026-12-11",
+        "end": "2026-12-22",
+        "note": "Learning mode. The trades that prompted this test come from here, so this window is shown for comparison and cannot confirm anything."
+      }
+    },
+    "min_ideas_per_day": 5,
+    "min_per_gate_group_per_day": 2,
+    "min_days_per_question": 20,
+    "bands": [50, 60, 70, 80],
+    "interval": "overlap-adjusted: covariance between days up to one horizon apart at full weight (never less than the plain variance), Student-t critical value with n/(horizon+1)-1 degrees of freedom",
+    "exploratory_scores": [
+      "catalyst_score", "price_volume_score", "narrative_score",
+      "options_score", "institutional_score", "macro_score", "idea_confidence"
+    ]
+  },
+  "power_note": "Measured on made-up data shaped like this sample (87 days, 25 ideas a day, five-session overlap, scores that persist from day to day) before any real result was computed: with no true relation the test reads 'positive' or 'negative' about 1 time in 20; a true daily rank correlation of 0.05 is detected about 1 time in 5, 0.10 about 3 times in 5, 0.15 about 9 times in 10. So 'no clear relation' rules out a strong relation in either direction and does not rule out a weak one.",
+  "sample_gates": {
+    "min_observations": 1000,
+    "min_days_with_enough_ideas": 40
+  },
+  "decision_rule": "Read on the `confirmatory` window at the five-session exit, using the overlap-adjusted 95% interval (score_test.interval). (1) Score ranks results. Interval above zero: the score works in the intended direction; the gate stays, and a threshold calibration may be registered as a new experiment. Interval below zero: the score is inverted on data that played no part in raising the question; put to the human owner, as a proposal only, that learning mode stop treating a pass of the alpha gate as a reason to prefer an idea, and register a follow-up on which part of the score drives it. Interval includes zero: no evidence that the score ranks ideas either way at this horizon; the inverted-gate reading from 80 trades is not confirmed, and the score is treated as uninformative until a forward test says otherwise. (2) Gate spread (ideas that pass the gate minus the rest, same day): read the same three ways for the specific claim that gate passers do worse. (3) All ideas against the market: an interval that includes zero or lies below it means the idea stream shows no edge over the market at this horizon whatever the score. The `raised_the_question` window, the same-day and next-session exits, the score bands and the per-component table are exploratory and can only motivate new pre-registered experiments. Results are raw price moves with no costs, stops or sizing: they say whether the score carries information, not whether a strategy built on it makes money.",
+  "guardrails": [
+    "No gate, threshold, weight or symbol list changes because of this experiment by itself",
+    "The results are opened once, with --unlock-test, after the coverage run has been read",
+    "The price download uses the market-data keys and needs a human go-ahead"
+  ],
+  "never_loosen_ack": "The alpha composite gate is on the CALIBRATION_PLAN never-loosen list. This experiment measures it and changes nothing. Any change to it, in either direction, needs explicit human approval regardless of the result."
+}

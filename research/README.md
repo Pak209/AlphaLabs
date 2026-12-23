@@ -60,6 +60,50 @@ rates) · `buckets` (lift + Spearman) · `calibration` ·
 `session_stability` · `regret` (requires a `gate` name; uses first-failed
 attribution against the decision frame).
 
+## The alpha-score test (EXP-0004)
+
+Does the alpha score say anything about what a stock does next? The outcome
+labels in the database cannot answer that (no fixed horizon, no market
+adjustment), so `research.run_score_test` measures each scored idea itself:
+
+- **Who:** every stock idea with a direction whose first decision recorded an
+  alpha score, traded or not (`telemetry.load_scored_decisions`). One
+  observation per stock, entry day and direction.
+- **Result:** in at the first 5-minute bar after the decision, out at the close
+  0, 1 or 5 sessions later, minus SPY over the same times, signed by the
+  direction called (`research/strategy_lab/forward_returns.py`). Raw price
+  moves: no costs, stops or sizes.
+- **Three questions, one day at a time:** do higher scores go with better
+  results (daily rank correlation); do gate passers beat the rest; do the
+  ideas beat the market at all.
+- **Intervals** allow for results that share sessions
+  (`metrics.overlap_mean_interval`). On made-up data with no relation they
+  raise a false alarm about 1 time in 20.
+
+```bash
+# 1. which symbols are needed (reads the database, read-only)
+python3 -m research.run_score_test research/experiments/EXP-0004-alpha-score-ranks-ideas.json \
+    --list-symbols > /tmp/exp0004_symbols.txt
+
+# 2. their bars, adjusted for splits and dividends, in their own directory
+#    (uses the market-data keys from the environment: needs a human go-ahead)
+python3 -m research.strategy_lab.fetch_intraday_bars --symbols-file /tmp/exp0004_symbols.txt \
+    --start 2026-08-03 --adjustment all --min-sessions 60 --skip-failures \
+    --out-dir research/strategy_lab/market_cache/exp0004
+
+# 3. counts only: is there enough data, did every symbol load?
+python3 -m research.run_score_test research/experiments/EXP-0004-alpha-score-ranks-ideas.json \
+    --bars-dir research/strategy_lab/market_cache/exp0004
+
+# 4. once, when step 3 looks right: the results
+python3 -m research.run_score_test research/experiments/EXP-0004-alpha-score-ranks-ideas.json \
+    --bars-dir research/strategy_lab/market_cache/exp0004 --unlock-test
+```
+
+Step 3 holds no result anywhere, so it can be repeated freely. Step 4 is the
+look: a spec edited after it is a new experiment. Verdicts are
+INSUFFICIENT_DATA, COVERAGE_ONLY and READY_FOR_REVIEW.
+
 ## Guarantees and limits
 
 - **Read-only:** `telemetry.connect_readonly` uses `file:...?mode=ro`; it

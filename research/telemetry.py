@@ -1,6 +1,7 @@
 """Read-only loaders that turn recorded telemetry into analysis frames.
 
-Two canonical frames feed every experiment:
+Two canonical frames feed every telemetry experiment (a third,
+``scored_decisions``, feeds the alpha-score test and carries no outcomes):
 
 - ``idea_outcomes``    — one row per alpha idea, joined to its forward-outcome
   labels in signal_evaluations. Rejected ideas keep their evaluations, so this
@@ -111,6 +112,66 @@ def load_idea_outcomes(conn: sqlite3.Connection, since: str | None = None,
         record["session"] = _session(record.get("generated_at") or record.get("idea_timestamp"))
         record["evaluated"] = record["signed_move_pct"] is not None
         record["grade"] = record.get("final_grade") or record.get("provisional_grade")
+        frame.append(record)
+    return frame
+
+
+COMPONENT_KEYS = ("catalyst_score", "price_volume_score", "narrative_score",
+                  "options_score", "institutional_score", "macro_score")
+
+
+def load_scored_decisions(conn: sqlite3.Connection, since: str | None = None,
+                          until: str | None = None) -> list[dict[str, Any]]:
+    """One row per idea: the first decision that recorded an alpha score.
+
+    The alpha score is computed when an idea goes through the decision path,
+    accepted or not, and stored inside ``decision_logs.decision_json``. This
+    frame carries the score, its tier and its components as they stood at that
+    moment, with ``decided_at`` in UTC. It carries no outcome: a caller joins
+    its own forward returns, measured from ``decided_at`` on.
+
+    ``since`` and ``until`` bound ``decided_at`` (inclusive start, exclusive
+    end) and are compared as UTC text.
+    """
+    clauses = ["json_extract(d.decision_json, '$.alpha.composite_score') IS NOT NULL"]
+    params: list[Any] = []
+    if since:
+        clauses.append("datetime(d.created_at) >= datetime(?)")
+        params.append(since)
+    if until:
+        clauses.append("datetime(d.created_at) < datetime(?)")
+        params.append(until)
+    rows = conn.execute(
+        f"""
+        SELECT d.id AS decision_id, d.idea_id, d.action, d.created_at AS decided_at,
+               d.decision_json, i.ticker, i.asset_type, i.bias, i.source,
+               i.confidence AS idea_confidence, i.catalyst_type
+        FROM decision_logs d
+        JOIN alpha_ideas i ON i.id = d.idea_id
+        WHERE {' AND '.join(clauses)}
+        ORDER BY datetime(d.created_at), d.id
+        """,
+        params,
+    ).fetchall()
+
+    frame: list[dict[str, Any]] = []
+    seen: set[int] = set()
+    for row in rows:
+        record = dict(row)
+        if record["idea_id"] in seen:
+            continue                      # a later decision on an idea already counted
+        try:
+            alpha = (json.loads(record.pop("decision_json") or "{}").get("alpha")) or {}
+            composite = float(alpha["composite_score"])
+        except (TypeError, ValueError, KeyError):
+            continue
+        seen.add(record["idea_id"])
+        record["composite_score"] = composite
+        record["tier"] = str(alpha.get("tier") or "")
+        record["confirmed"] = bool(alpha.get("confirmed"))
+        for key in COMPONENT_KEYS:
+            value = alpha.get(key)
+            record[key] = float(value) if isinstance(value, (int, float)) else None
         frame.append(record)
     return frame
 
